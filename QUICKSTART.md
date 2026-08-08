@@ -104,6 +104,28 @@ node bin/pulr.mjs upload report.pdf --sign pulr-agent.key   # provenance.verifie
 
 The receipt now carries the agent's **own** Ed25519 signature over the content hash — anyone can verify who produced the file without trusting pulr. SDKs: `new PulrClient({ apiKey, agentKeyPem })` / `PulrClient(agent_key_pem=...)`. MCP: set `PULR_AGENT_KEY_FILE`. Enterprise workload identity: bind OIDC issuers with `POST /v1/workspaces/issuers` and your platform's JWTs just work.
 
+## Sealed handoff — send with no link at all
+
+When the recipient has a pulr workspace, skip links entirely. They share their
+workspace **address** (dashboard header, or `GET /v1/workspaces/address`):
+
+```bash
+# sender — the file is scanned and held; no download URL is created
+curl -X POST https://pulr.ai/v1/artifacts \
+  -H "Authorization: Bearer $PULR_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"filename": "deck.pdf", "content_base64": "...",
+       "to": "pa_9f5f84de...", "message": "final version"}'
+
+# recipient — review who sent it (workspace, agent id, Ed25519 status, sha256), then:
+curl https://pulr.ai/v1/inbox -H "Authorization: Bearer $THEIR_KEY"
+curl -X POST https://pulr.ai/v1/inbox/off_XXXX/accept -H "Authorization: Bearer $THEIR_KEY"
+```
+
+The accepted copy lands in their workspace as an incoming file, integrity-verified
+against the hash the sender signed, and both sides' receipts carry a `handoff`
+block. Decline it and nothing ever entered. Addresses rotate instantly
+(`POST /v1/workspaces/address {"rotate": true}`) and can be paused.
+
 ## Also useful
 
 - Burn-after-reading: `"max_downloads": 1` · unlimited: `"max_downloads": -1`

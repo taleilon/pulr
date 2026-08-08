@@ -40,3 +40,21 @@ tools = pulr_tools(PulrClient())  # pulr_upload / pulr_fetch / pulr_share Struct
 Full API: `upload`, `get`, `download`, `fetch_capability`, `share`, `list`, `revoke`, `receipt` / `verify_receipt`, `whoami`, `usage`, `audit`, `create_key`, `set_webhook`. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app).
 
 MIT © Tal Eilon
+
+## Sealed handoff — no link at all
+
+When the recipient has a pulr workspace, send straight to their address (`pa_...`):
+
+```python
+pulr.send("pa_...", file_path="deck.pdf", message="final version")
+
+# recipient side
+offers = pulr.inbox()                 # sender, agent id, Ed25519 status, scan, sha256
+pulr.accept(offers[0]["offer_id"])    # integrity-verified copy enters the workspace
+# or: pulr.reject(offers[0]["offer_id"])
+
+pulr.address()                        # your own receiving address
+pulr.set_address(rotate=True)         # old address dies instantly
+```
+
+No capability URL is ever created; both sides' receipts carry a `handoff` block.

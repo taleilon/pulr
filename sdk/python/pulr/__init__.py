@@ -12,7 +12,7 @@ import os
 import urllib.error
 import urllib.request
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = ["PulrClient", "PulrError", "verify_receipt"]
 
 
@@ -131,6 +131,55 @@ class PulrClient:
         if expected and digest != expected:
             raise PulrError(500, "integrity_failure", f"expected {expected}, got {digest}")
         return raw, digest
+
+    # -- sealed handoff (workspace addresses) --
+
+    def send(self, to, content=None, file_path=None, filename=None, mime_type=None, message=None):
+        """Sealed handoff: send a file to another workspace by its pa_ address.
+        No download link ever exists — the recipient reviews and accepts it."""
+        if not to:
+            raise ValueError("send: to (pa_... workspace address) required")
+        if file_path:
+            with open(file_path, "rb") as f:
+                raw = f.read()
+            filename = filename or os.path.basename(file_path)
+        elif isinstance(content, bytes):
+            raw = content
+        elif isinstance(content, str):
+            raw = content.encode()
+        else:
+            raise ValueError("send: content or file_path required")
+        return self._req("POST", "/v1/artifacts", {
+            "filename": filename or "artifact.bin",
+            "content_base64": base64.b64encode(raw).decode(),
+            "signature": self._sign_manifest(raw),
+            "mime_type": mime_type,
+            "to": to,
+            "message": message,
+        })
+
+    def inbox(self, status=None):
+        """Offers made to this workspace via its address (default: awaiting acceptance)."""
+        q = f"?status={status}" if status else ""
+        return self._req("GET", f"/v1/inbox{q}")["offers"]
+
+    def accept(self, offer_id):
+        """Accept an offered file (integrity-verified copy + signed handoff receipt)."""
+        return self._req("POST", f"/v1/inbox/{offer_id}/accept", {})
+
+    def reject(self, offer_id):
+        """Decline an offered file."""
+        return self._req("POST", f"/v1/inbox/{offer_id}/reject", {})
+
+    def address(self):
+        """This workspace's receiving address (pa_...); minted on first call."""
+        return self._req("GET", "/v1/workspaces/address")
+
+    def set_address(self, rotate=False, paused=None):
+        """Rotate the address (old one dies) or pause/resume inbound offers."""
+        if rotate:
+            return self._req("POST", "/v1/workspaces/address", {"rotate": True})
+        return self._req("POST", "/v1/workspaces/address", {"paused": bool(paused)})
 
     def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None, notify=None):
         return self._req("POST", f"/v1/artifacts/{artifact_id}/share", {

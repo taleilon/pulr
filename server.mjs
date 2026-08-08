@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // mcp-server-pulr — MCP (stdio) server exposing pulr.ai artifact tools to agent frameworks.
-// Tools: pulr_upload, pulr_share, pulr_fetch, pulr_list, pulr_revoke
+// Tools: pulr_upload, pulr_send, pulr_inbox, pulr_accept, pulr_reject, pulr_address,
+//        pulr_share, pulr_fetch, pulr_list, pulr_receipt, pulr_whoami, pulr_revoke
 // Env: PULR_API_URL (default http://localhost:5230), PULR_API_KEY (required)
 //
 // Claude Desktop / Claude Code config:
@@ -50,6 +51,51 @@ const TOOLS = [
         model: { type: 'string' },
         notify_email: { type: 'string', description: 'Email the download link to this recipient (from no-reply@pulr.ai), with expiry/limit terms stated' },
         notify_message: { type: 'string', description: 'Optional note included in the notification email' },
+      },
+    },
+  },
+  {
+    name: 'pulr_send',
+    description: 'Sealed handoff: send a file directly to another workspace by its pulr address (pa_...). No download link ever exists — the file is scanned, held in custody, and the recipient reviews and accepts it into their workspace. Use this instead of pulr_upload when the recipient has a pulr workspace and maximum security is wanted.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: 'Recipient workspace address, e.g. pa_9f5f84de…' },
+        file_path: { type: 'string', description: 'Local path of file to send (alternative to content)' },
+        content: { type: 'string', description: 'Raw text content to send (alternative to file_path)' },
+        filename: { type: 'string' },
+        mime_type: { type: 'string' },
+        message: { type: 'string', description: 'Short note shown to the recipient with the offer' },
+      },
+      required: ['to'],
+    },
+  },
+  {
+    name: 'pulr_inbox',
+    description: 'List files offered to this workspace via its pulr address, awaiting acceptance. Shows sender workspace, agent identity, Ed25519 verification, scan status, and sha256 — everything needed to decide before any bytes enter the workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: { status: { type: 'string', enum: ['offered', 'accepted', 'rejected', 'expired'], description: 'Default: offered' } },
+    },
+  },
+  {
+    name: 'pulr_accept',
+    description: 'Accept an offered file into this workspace. The bytes are integrity-verified against the sha256 the sender signed, copied into the workspace as an incoming artifact, and a signed handoff receipt binds sender and recipient. Verify the offer first via pulr_inbox (sender identity, scan status, signature).',
+    inputSchema: { type: 'object', properties: { offer_id: { type: 'string' } }, required: ['offer_id'] },
+  },
+  {
+    name: 'pulr_reject',
+    description: 'Decline an offered file. The sender is notified via webhook; nothing enters the workspace.',
+    inputSchema: { type: 'object', properties: { offer_id: { type: 'string' } }, required: ['offer_id'] },
+  },
+  {
+    name: 'pulr_address',
+    description: 'Get this workspace\'s receiving address (pa_...) to share with senders, or rotate/pause it. The address is send-only: it can deliver files to the workspace but never read from it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        rotate: { type: 'boolean', description: 'Mint a new address; the old one stops working' },
+        paused: { type: 'boolean', description: 'true pauses inbound offers, false resumes' },
       },
     },
   },
@@ -169,6 +215,31 @@ async function callTool(name, args = {}) {
       // omit agent_id when unspecified so the server derives identity from the API key
       provenance: { agent_id: args.agent_id, workflow: args.workflow, model: args.model },
     })
+  }
+  if (name === 'pulr_send') {
+    let content_base64, filename = args.filename
+    if (args.file_path) {
+      content_base64 = fs.readFileSync(args.file_path).toString('base64')
+      filename = filename || path.basename(args.file_path)
+    } else if (typeof args.content === 'string') {
+      content_base64 = Buffer.from(args.content, 'utf8').toString('base64')
+      filename = filename || 'artifact.txt'
+    } else throw new Error('file_path or content required')
+    return api('POST', '/v1/artifacts', {
+      filename, content_base64, to: args.to, message: args.message,
+      mime_type: args.mime_type, signature: signManifest(content_base64),
+    })
+  }
+  if (name === 'pulr_inbox') {
+    const q = args.status ? `?status=${args.status}` : ''
+    return api('GET', `/v1/inbox${q}`)
+  }
+  if (name === 'pulr_accept') return api('POST', `/v1/inbox/${args.offer_id}/accept`, {})
+  if (name === 'pulr_reject') return api('POST', `/v1/inbox/${args.offer_id}/reject`, {})
+  if (name === 'pulr_address') {
+    if (args.rotate === true) return api('POST', '/v1/workspaces/address', { rotate: true })
+    if (typeof args.paused === 'boolean') return api('POST', '/v1/workspaces/address', { paused: args.paused })
+    return api('GET', '/v1/workspaces/address')
   }
   if (name === 'pulr_share') {
     const { artifact_id, notify_email, notify_message, ...rest } = args

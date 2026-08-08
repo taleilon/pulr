@@ -117,6 +117,55 @@ export class PulrClient {
     return { bytes, sha256 }
   }
 
+  /**
+   * Sealed handoff: send a file to another workspace by its pa_ address.
+   * No download link ever exists — the recipient reviews and accepts it.
+   * Options: to (required), content|contentBase64|filePath, filename, mimeType, message.
+   */
+  async send(opts) {
+    if (!opts?.to) throw new Error('send: to (pa_... workspace address) required')
+    let contentBase64 = opts.contentBase64
+    let filename = opts.filename
+    if (opts.filePath) {
+      const fs = await import('node:fs')
+      const path = await import('node:path')
+      contentBase64 = fs.readFileSync(opts.filePath).toString('base64')
+      filename = filename || path.basename(opts.filePath)
+    } else if (typeof opts.content === 'string') {
+      contentBase64 = Buffer.from(opts.content, 'utf8').toString('base64')
+    }
+    if (!contentBase64) throw new Error('send: content, contentBase64, or filePath required')
+    return this.#req('POST', '/v1/artifacts', {
+      filename: filename || 'artifact.bin',
+      content_base64: contentBase64,
+      signature: this.#signManifest(contentBase64),
+      mime_type: opts.mimeType,
+      to: opts.to,
+      message: opts.message,
+    })
+  }
+
+  /** Offers made to this workspace via its address. */
+  async inbox(opts = {}) {
+    const q = opts.status ? `?status=${opts.status}` : ''
+    return (await this.#req('GET', `/v1/inbox${q}`)).offers
+  }
+
+  /** Accept an offered file into this workspace (integrity-verified copy + handoff receipt). */
+  accept(offerId) { return this.#req('POST', `/v1/inbox/${offerId}/accept`, {}) }
+
+  /** Decline an offered file. */
+  reject(offerId) { return this.#req('POST', `/v1/inbox/${offerId}/reject`, {}) }
+
+  /** This workspace's receiving address (pa_...). Lazily minted on first call. */
+  address() { return this.#req('GET', '/v1/workspaces/address') }
+
+  /** Mint a new address (the old one dies) or pause/resume inbound offers. */
+  setAddress({ rotate, paused } = {}) {
+    if (rotate === true) return this.#req('POST', '/v1/workspaces/address', { rotate: true })
+    return this.#req('POST', '/v1/workspaces/address', { paused: !!paused })
+  }
+
   /** New capability URL with its own TTL/limits/restrictions. */
   share(artifactId, opts = {}) {
     return this.#req('POST', `/v1/artifacts/${artifactId}/share`, {

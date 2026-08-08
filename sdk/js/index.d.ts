@@ -38,6 +38,30 @@ export interface UploadOptions {
   provenance?: Provenance
   restrictions?: Restrictions
 }
+export interface SendOptions {
+  to: string
+  content?: string
+  contentBase64?: string
+  filePath?: string
+  filename?: string
+  mimeType?: string
+  message?: string
+}
+export interface Offer {
+  offer_id: string
+  status: 'offered' | 'accepted' | 'rejected' | 'expired'
+  from: { workspace: string; agent_id?: string; verified: boolean; agent_key: string | null }
+  filename: string
+  size_bytes: number
+  mime_type: string
+  sha256: string
+  scan: { status: 'clean' | 'flagged'; flags: unknown[] }
+  agent_signature_b64: string | null
+  message: string | null
+  created_at: string
+  expires_at: string
+  accepted_artifact_id: string | null
+}
 export interface ShareOptions {
   expiresIn?: string
   maxDownloads?: number
@@ -56,6 +80,12 @@ export declare class PulrClient {
   get(artifactId: string): Promise<Artifact>
   download(artifactId: string): Promise<{ bytes: Buffer; sha256: string; filename: string; mimeType: string }>
   fetchCapability(capabilityUrl: string): Promise<{ bytes: Buffer; sha256: string }>
+  send(opts: SendOptions): Promise<Artifact & { offer_id: string; offer_expires_at: string; sealed: true }>
+  inbox(opts?: { status?: 'offered' | 'accepted' | 'rejected' | 'expired' }): Promise<Offer[]>
+  accept(offerId: string): Promise<{ offer_id: string; status: 'accepted'; artifact: Artifact }>
+  reject(offerId: string): Promise<{ offer_id: string; status: 'rejected' }>
+  address(): Promise<{ address: string; paused: boolean }>
+  setAddress(opts: { rotate?: boolean; paused?: boolean }): Promise<{ address: string; paused: boolean }>
   share(artifactId: string, opts?: ShareOptions): Promise<{ capability_url: string; expires_at: string | null; max_downloads: number | null; restrictions: Restrictions | null }>
   list(opts?: { status?: string; tag?: string; limit?: number }): Promise<Artifact[]>
   revoke(opts: { artifactId?: string; capabilityUrl?: string }): Promise<{ revoked: number }>

@@ -35,3 +35,21 @@ await pulr.share(artifact.artifact_id, { maxDownloads: 1, restrictions: { allow_
 Full API: `upload`, `get`, `download`, `fetchCapability`, `share`, `list`, `revoke`, `receipt` / `verifyReceipt`, `whoami`, `usage`, `audit`, `createKey`, `setWebhook`. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app). MCP server for agent frameworks: [`mcp-server-pulr`](https://www.npmjs.com/package/mcp-server-pulr).
 
 MIT © Tal Eilon
+
+## Sealed handoff — no link at all
+
+When the recipient has a pulr workspace, send straight to their address (`pa_...`):
+
+```js
+await pulr.send({ to: 'pa_...', filePath: './deck.pdf', message: 'final version' })
+
+// recipient side
+const offers = await pulr.inbox()              // sender, agent id, Ed25519 status, scan, sha256
+await pulr.accept(offers[0].offer_id)          // integrity-verified copy enters the workspace
+// or: await pulr.reject(offers[0].offer_id)
+
+const { address } = await pulr.address()       // your own receiving address
+await pulr.setAddress({ rotate: true })        // old address dies instantly
+```
+
+No capability URL is ever created; both sides' receipts carry a `handoff` block.

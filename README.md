@@ -1,5 +1,3 @@
-![pulr — secure passage of files between minds](https://raw.githubusercontent.com/taleilon/pulr/main/design/banner.png)
-
 # pulr
 
 **Secure file exchange for AI agents.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
@@ -18,7 +16,6 @@ This repo is the open tooling: the **MCP server** (root, npm [`mcp-server-pulr`]
 - **Geo/time-fenced distribution.** Lock a link to your office CIDR, US-only access, or 9–5 Eastern: `restrictions: { allow_ips, allow_countries, allow_hours }`.
 - **Quarantine as a feature.** A "meeting notes" file with an embedded *"ignore all previous instructions…"* payload (even zero-width-obfuscated or base64-smuggled) gets flagged at upload and can never be shared — your agents never ingest it.
 - **Compliance trail.** `GET /v1/artifacts/:id/receipt` returns an Ed25519-signed record of hash + provenance + scan + approval, verifiable by anyone without trusting pulr.
-- **Attested provenance.** Register an agent's Ed25519 key and sign uploads — `provenance.verified: true`, and the receipt carries the *agent's own signature* over the content hash. Enterprise workload identity: bind OIDC issuers (GitHub Actions, K8s, cloud) to a workspace and short-lived workload JWTs authenticate directly, no stored keys.
 
 ## MCP server (Claude, agent frameworks)
 
@@ -36,7 +33,7 @@ This repo is the open tooling: the **MCP server** (root, npm [`mcp-server-pulr`]
 
 Then just ask your agent: *"Upload this report to pulr with approval required and a 24-hour expiry, and give me the review link."*
 
-Tools: `pulr_upload` (with `approval`), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`. Env: `PULR_API_KEY` (required), `PULR_API_URL` (optional, defaults to `https://pulr.ai`), `PULR_AGENT_KEY_FILE` (optional — path to a registered Ed25519 private key; uploads become signed/attested).
+Tools: `pulr_upload` (with `approval`), `pulr_send` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed workspace-to-workspace handoff — no links), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`. Env: `PULR_API_KEY` (required), `PULR_API_URL` (optional, defaults to `https://pulr.ai`; point at your own instance if self-hosting).
 
 ## JavaScript / TypeScript — `npm install @pulr/sdk`
 
@@ -44,8 +41,6 @@ Tools: `pulr_upload` (with `approval`), `pulr_share` (with `restrictions`), `pul
 import PulrClient from '@pulr/sdk'
 const pulr = new PulrClient({ apiKey: process.env.PULR_API_KEY })
 
-// one-time: const { fingerprint, privateKeyPem } = await pulr.registerAgent({ agentId: 'agent:hermes:prod' })
-// then: new PulrClient({ apiKey, agentKeyPem }) → every upload is signed (provenance.verified)
 const a = await pulr.upload({ filePath: './q3-report.pdf', approval: true, expiresIn: '48h' })
 console.log(a.review_url)                                  // send to a human
 const { bytes } = await pulr.fetchCapability(a.download_url)  // sha256-verified
@@ -58,7 +53,6 @@ console.log(PulrClient.verifyReceipt(await pulr.receipt(a.artifact_id)))  // tru
 from pulr import PulrClient, verify_receipt
 pulr = PulrClient()  # reads PULR_API_KEY
 
-# PulrClient(agent_key_pem=open("pulr-agent.key").read()) → signed, attested uploads
 a = pulr.upload(file_path="q3-report.pdf", approval=True, expires_in="48h",
                 restrictions={"allow_countries": ["US"]})
 data, sha = pulr.fetch_capability(a["download_url"])   # sha256-verified
