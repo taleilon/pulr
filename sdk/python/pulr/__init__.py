@@ -1,0 +1,167 @@
+"""pulr-sdk — official Python client for pulr.ai, secure file exchange for AI agents.
+
+Zero runtime dependencies (urllib). Optional extras:
+  pip install pulr-sdk[verify]     -> Ed25519 receipt verification (cryptography)
+  pip install pulr-sdk[langchain]  -> LangChain tools (see pulr.langchain_tool)
+"""
+
+import base64
+import hashlib
+import json
+import os
+import urllib.error
+import urllib.request
+
+__version__ = "0.1.0"
+__all__ = ["PulrClient", "PulrError", "verify_receipt"]
+
+
+class PulrError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(f"pulr {status}: {message or code}")
+        self.status = status
+        self.code = code
+
+
+class PulrClient:
+    def __init__(self, api_key=None, base_url="https://pulr.ai"):
+        self.api_key = api_key or os.environ.get("PULR_API_KEY")
+        if not self.api_key:
+            raise ValueError("PulrClient: api_key required (or set PULR_API_KEY)")
+        self.base_url = base_url.rstrip("/")
+
+    def _req(self, method, path, body=None, raw=False):
+        req = urllib.request.Request(self.base_url + path, method=method)
+        req.add_header("Authorization", f"Bearer {self.api_key}")
+        req.add_header("User-Agent", f"pulr-sdk-python/{__version__}")
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, data=data, timeout=60) as r:
+                payload = r.read()
+                return payload if raw else json.loads(payload)
+        except urllib.error.HTTPError as e:
+            try:
+                d = json.loads(e.read())
+            except Exception:
+                d = {}
+            raise PulrError(e.code, d.get("error"), d.get("message")) from None
+
+    # -- core --
+
+    def upload(self, content=None, file_path=None, filename=None, mime_type=None,
+               visibility="capability", expires_in="24h", max_downloads=None,
+               approval=False, description=None, tags=None, provenance=None,
+               restrictions=None):
+        """Upload bytes/str/file. Returns the artifact dict (download_url, review_url, scan, ...)."""
+        if file_path:
+            with open(file_path, "rb") as f:
+                raw = f.read()
+            filename = filename or os.path.basename(file_path)
+        elif isinstance(content, bytes):
+            raw = content
+        elif isinstance(content, str):
+            raw = content.encode()
+        else:
+            raise ValueError("upload: content or file_path required")
+        body = {
+            "filename": filename or "artifact.bin",
+            "content_base64": base64.b64encode(raw).decode(),
+            "mime_type": mime_type,
+            "visibility": visibility,
+            "expires_in": expires_in,
+            "max_downloads": max_downloads,
+            "description": description,
+            "tags": tags,
+            "provenance": provenance,
+            "restrictions": restrictions,
+        }
+        if approval:
+            body["approval"] = True
+        return self._req("POST", "/v1/artifacts", body)
+
+    def get(self, artifact_id):
+        return self._req("GET", f"/v1/artifacts/{artifact_id}")
+
+    def download(self, artifact_id):
+        """Download with client-side sha256 verification. Returns (bytes, sha256)."""
+        meta = self.get(artifact_id)
+        raw = self._req("GET", f"/v1/artifacts/{artifact_id}/download", raw=True)
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != meta["sha256"]:
+            raise PulrError(500, "integrity_failure", f"expected {meta['sha256']}, got {digest}")
+        return raw, digest
+
+    def fetch_capability(self, capability_url):
+        """Fetch a capability URL (no auth). Returns (bytes, sha256), integrity-verified."""
+        req = urllib.request.Request(capability_url)
+        req.add_header("User-Agent", f"pulr-sdk-python/{__version__}")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                expected = r.headers.get("x-pulr-sha256")
+        except urllib.error.HTTPError as e:
+            try:
+                d = json.loads(e.read())
+            except Exception:
+                d = {}
+            raise PulrError(e.code, d.get("error"), d.get("message")) from None
+        digest = hashlib.sha256(raw).hexdigest()
+        if expected and digest != expected:
+            raise PulrError(500, "integrity_failure", f"expected {expected}, got {digest}")
+        return raw, digest
+
+    def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None):
+        return self._req("POST", f"/v1/artifacts/{artifact_id}/share", {
+            "expires_in": expires_in, "max_downloads": max_downloads,
+            "recipient": recipient, "restrictions": restrictions,
+        })
+
+    def list(self, status=None, tag=None, limit=None):
+        q = "&".join(f"{k}={v}" for k, v in (("status", status), ("tag", tag), ("limit", limit)) if v)
+        return self._req("GET", f"/v1/artifacts{'?' + q if q else ''}")["artifacts"]
+
+    def revoke(self, artifact_id=None, capability_url=None):
+        return self._req("POST", "/v1/capabilities/revoke", {
+            "artifact_id": artifact_id, "capability_url": capability_url,
+        })
+
+    def receipt(self, artifact_id):
+        """Ed25519-signed audit receipt. Verify with pulr.verify_receipt()."""
+        return self._req("GET", f"/v1/artifacts/{artifact_id}/receipt")
+
+    # -- workspace --
+
+    def whoami(self):
+        return self._req("GET", "/v1/whoami")
+
+    def usage(self):
+        return self._req("GET", "/v1/usage")
+
+    def audit(self, artifact_id):
+        return self._req("GET", f"/v1/artifacts/{artifact_id}/audit")
+
+    def create_key(self, name, agent_id=None):
+        return self._req("POST", "/v1/keys", {"name": name, "agent_id": agent_id})
+
+    def set_webhook(self, url):
+        return self._req("POST", "/v1/workspaces/webhook", {"url": url})
+
+
+def verify_receipt(receipt_response):
+    """Verify an Ed25519-signed receipt. Requires: pip install pulr-sdk[verify]."""
+    try:
+        from cryptography.hazmat.primitives.serialization import load_pem_public_key
+        from cryptography.exceptions import InvalidSignature
+    except ImportError as e:
+        raise ImportError("receipt verification needs the 'cryptography' package: pip install pulr-sdk[verify]") from e
+    key = load_pem_public_key(receipt_response["public_key_pem"].encode())
+    # compact separators match JavaScript's JSON.stringify byte-for-byte (key order is preserved)
+    payload = json.dumps(receipt_response["receipt"], separators=(",", ":"), ensure_ascii=False)
+    try:
+        key.verify(base64.b64decode(receipt_response["signature_b64"]), payload.encode())
+        return True
+    except InvalidSignature:
+        return False

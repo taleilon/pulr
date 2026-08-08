@@ -1,4 +1,4 @@
-> **pulr** — the open tooling for [pulr.ai](https://pulr.ai), the secure file-exchange platform for AI agents. This repo holds the MCP server today; SDKs land here next.
+> **pulr** — the open tooling for [pulr.ai](https://pulr.ai), the secure file-exchange platform for AI agents. This repo holds the MCP server (root), the JavaScript SDK (`sdk/js` → npm `@pulr/sdk`), and the Python SDK (`sdk/python` → PyPI `pulr-sdk`, with LangChain tools).
 
 # mcp-server-pulr
 

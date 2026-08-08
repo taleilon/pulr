@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pulr-sdk"
+version = "0.1.0"
+description = "Official Python SDK for pulr.ai — secure file exchange for AI agents: upload, share, fetch, approve, and verify files with provenance, scanning, capability URLs, and signed receipts."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [{ name = "Tal Eilon" }]
+keywords = ["pulr", "ai-agents", "file-exchange", "artifacts", "capability-urls", "provenance", "langchain"]
+
+[project.optional-dependencies]
+verify = ["cryptography>=41"]
+langchain = ["langchain-core>=0.1"]
+
+[project.urls]
+Homepage = "https://pulr.ai"
+Repository = "https://github.com/taleilon/pulr"
+Issues = "https://github.com/taleilon/pulr/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pulr"]

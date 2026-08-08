@@ -1,0 +1,136 @@
+// @pulr/sdk — official JavaScript/TypeScript client for pulr.ai
+// Zero dependencies (Node >= 18). Every download is sha256-verified client-side.
+
+import crypto from 'node:crypto'
+
+export class PulrClient {
+  /** @param {{apiKey: string, baseUrl?: string}} opts */
+  constructor({ apiKey, baseUrl = 'https://pulr.ai' } = {}) {
+    if (!apiKey) throw new Error('PulrClient: apiKey required')
+    this.apiKey = apiKey
+    this.baseUrl = baseUrl.replace(/\/$/, '')
+  }
+
+  async #req(method, path, body) {
+    const r = await fetch(this.baseUrl + path, {
+      method,
+      headers: { authorization: `Bearer ${this.apiKey}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const isJson = (r.headers.get('content-type') || '').includes('json')
+    const data = isJson ? await r.json() : await r.arrayBuffer()
+    if (!r.ok) {
+      const err = new Error(`pulr ${r.status}: ${isJson ? data.message || data.error : r.statusText}`)
+      err.status = r.status
+      err.code = isJson ? data.error : undefined
+      throw err
+    }
+    return data
+  }
+
+  /**
+   * Upload a file. Provide `content` (string), `contentBase64`, or `filePath` (Node only).
+   * Options: filename, mimeType, visibility, expiresIn ("24h"), maxDownloads, approval,
+   * description, tags, provenance {agent_id, workflow, model}, restrictions {allow_ips, allow_countries, allow_hours}.
+   */
+  async upload(opts) {
+    let contentBase64 = opts.contentBase64
+    let filename = opts.filename
+    if (opts.filePath) {
+      const fs = await import('node:fs')
+      const path = await import('node:path')
+      contentBase64 = fs.readFileSync(opts.filePath).toString('base64')
+      filename = filename || path.basename(opts.filePath)
+    } else if (typeof opts.content === 'string') {
+      contentBase64 = Buffer.from(opts.content, 'utf8').toString('base64')
+    }
+    if (!contentBase64) throw new Error('upload: content, contentBase64, or filePath required')
+    return this.#req('POST', '/v1/artifacts', {
+      filename: filename || 'artifact.bin',
+      content_base64: contentBase64,
+      mime_type: opts.mimeType,
+      visibility: opts.visibility || 'capability',
+      expires_in: opts.expiresIn || '24h',
+      max_downloads: opts.maxDownloads,
+      approval: opts.approval === true || undefined,
+      description: opts.description,
+      tags: opts.tags,
+      provenance: opts.provenance,
+      restrictions: opts.restrictions,
+    })
+  }
+
+  /** Artifact metadata. */
+  get(artifactId) { return this.#req('GET', `/v1/artifacts/${artifactId}`) }
+
+  /** Download bytes with client-side sha256 verification against the recorded hash. */
+  async download(artifactId) {
+    const meta = await this.get(artifactId)
+    const bytes = Buffer.from(await this.#req('GET', `/v1/artifacts/${artifactId}/download`))
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+    if (sha256 !== meta.sha256) throw new Error(`integrity failure: expected ${meta.sha256}, got ${sha256}`)
+    return { bytes, sha256, filename: meta.filename, mimeType: meta.mime_type }
+  }
+
+  /** Fetch a capability URL (no auth needed) with sha256 verification via the response header. */
+  async fetchCapability(capabilityUrl) {
+    const r = await fetch(capabilityUrl)
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}))
+      const err = new Error(`pulr ${r.status}: ${data.error || r.statusText}`)
+      err.status = r.status
+      err.code = data.error
+      throw err
+    }
+    const bytes = Buffer.from(await r.arrayBuffer())
+    const expected = r.headers.get('x-pulr-sha256')
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+    if (expected && sha256 !== expected) throw new Error(`integrity failure: expected ${expected}, got ${sha256}`)
+    return { bytes, sha256 }
+  }
+
+  /** New capability URL with its own TTL/limits/restrictions. */
+  share(artifactId, opts = {}) {
+    return this.#req('POST', `/v1/artifacts/${artifactId}/share`, {
+      expires_in: opts.expiresIn,
+      max_downloads: opts.maxDownloads,
+      recipient: opts.recipient,
+      restrictions: opts.restrictions,
+    })
+  }
+
+  /** List workspace artifacts. */
+  async list(opts = {}) {
+    const q = new URLSearchParams()
+    if (opts.status) q.set('status', opts.status)
+    if (opts.tag) q.set('tag', opts.tag)
+    if (opts.limit) q.set('limit', String(opts.limit))
+    return (await this.#req('GET', `/v1/artifacts${q.size ? '?' + q : ''}`)).artifacts
+  }
+
+  /** Revoke one capability URL or all of an artifact's URLs. */
+  revoke({ artifactId, capabilityUrl } = {}) {
+    return this.#req('POST', '/v1/capabilities/revoke', { artifact_id: artifactId, capability_url: capabilityUrl })
+  }
+
+  /** Ed25519-signed audit receipt. */
+  receipt(artifactId) { return this.#req('GET', `/v1/artifacts/${artifactId}/receipt`) }
+
+  /** Verify a receipt's signature. Returns true/false. */
+  static verifyReceipt(receiptResponse) {
+    const { receipt, signature_b64, public_key_pem } = receiptResponse
+    return crypto.verify(null, Buffer.from(JSON.stringify(receipt)), crypto.createPublicKey(public_key_pem), Buffer.from(signature_b64, 'base64'))
+  }
+
+  whoami() { return this.#req('GET', '/v1/whoami') }
+  usage() { return this.#req('GET', '/v1/usage') }
+  audit(artifactId) { return this.#req('GET', `/v1/artifacts/${artifactId}/audit`) }
+
+  /** Mint a sibling API key for another agent in this workspace (shown once). */
+  createKey({ name, agentId } = {}) { return this.#req('POST', '/v1/keys', { name, agent_id: agentId }) }
+
+  /** Register the workspace webhook (HMAC-signed events; secret returned once). Pass null to disable. */
+  setWebhook(url) { return this.#req('POST', '/v1/workspaces/webhook', { url }) }
+}
+
+export default PulrClient
