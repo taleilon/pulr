@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-pulr",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "MCP server for pulr.ai \u2014 secure FILE exchange infrastructure for AI agents: upload, share, fetch, and revoke durable, verified, expiring file artifacts (reports, CSVs, images, PDFs) with provenance, scanning, and audit. Backend file handoff \u2014 not a UI streaming/component library.",
   "type": "module",
   "bin": {
