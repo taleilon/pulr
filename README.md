@@ -1,18 +1,23 @@
-> **pulr** — the open tooling for [pulr.ai](https://pulr.ai), the secure file-exchange platform for AI agents. This repo holds the MCP server (root), the JavaScript SDK (`sdk/js` → npm `@pulr/sdk`), and the Python SDK (`sdk/python` → PyPI `pulr-sdk`, with LangChain tools).
+# pulr
 
-# mcp-server-pulr
+**Secure file exchange for AI agents.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
 
-MCP server for [pulr.ai](https://pulr.ai) — secure **file exchange infrastructure** for AI agents and automated workflows. Drop a file, get a verified, scannable, expiring download URL your agents, workflows, and teammates can actually trust.
+Every upload is SHA-256-hashed, **scanned before any link activates** (secrets, prompt-injection heuristics, ClamAV malware), stamped with provenance (which agent, workflow, and model produced it), and served through unguessable capability URLs with TTLs, download limits, IP/geo/time restrictions, and instant revocation. Humans get a review page with approve/reject; automation gets webhooks and **Ed25519-signed receipts**. Everything is audit-logged — who fetched, when, from where.
 
-**What "artifact" means here:** a durable *file* — a report, CSV, image, PDF, or any output an agent produces — stored server-side with a lifecycle. It is **not** a streaming UI component: if you're looking for typed, real-time artifact panels inside a React chat app (Vercel AI SDK style, e.g. `@ai-sdk-tools/artifacts`), that's a different, complementary tool. pulr is where the file *goes afterward* — the handoff layer between agents, humans, and downstream workflows.
+**Website: [pulr.ai](https://pulr.ai)** · **Docs: [pulr.ai/docs](https://pulr.ai/docs)** · **Self-serve signup: [pulr.ai/app](https://pulr.ai/app)**
 
-Every upload is hashed (SHA-256), scanned for secrets and prompt-injection payloads before it can be shared, stamped with provenance (which agent, workflow, and model produced it), and served through unguessable capability URLs with TTL, download limits, and instant revocation. Humans get a review page; everything is audit-logged.
+This repo is the open tooling: the **MCP server** (root, npm [`mcp-server-pulr`](https://www.npmjs.com/package/mcp-server-pulr)), the **JavaScript SDK** (`sdk/js`, npm `@pulr/sdk`), and the **Python SDK** (`sdk/python`, PyPI `pulr-sdk`, with LangChain tools).
 
-**Use pulr when an agent needs to:** hand a generated file to another agent without stuffing base64 into a context window · deliver a report to a human with a link that expires · publish an output that downstream automation can fetch and verify · prove which agent/model produced a file.
+## Sample uses
 
-## Setup
+- **Agent → human sign-off → automation.** An agent generates a quarterly report with `approval: true`; the reviewer gets the link by email, previews provenance and scan results, clicks *Approve & release* — only then does the download URL go live, and a webhook kicks off the downstream pipeline with a signed receipt as proof.
+- **Agent → agent handoff without context stuffing.** Instead of jamming base64 blobs into a context window, one agent uploads and passes a capability URL; the receiving agent fetches integrity-verified bytes. Revoke the link the moment the job is done.
+- **Burn-after-reading delivery.** `max_downloads: 1` + a 1-hour TTL: send credentials-adjacent artifacts, one fetch, then the link is dead — with an audit row showing exactly who took it, from which IP.
+- **Geo/time-fenced distribution.** Lock a link to your office CIDR, US-only access, or 9–5 Eastern: `restrictions: { allow_ips, allow_countries, allow_hours }`.
+- **Quarantine as a feature.** A "meeting notes" file with an embedded *"ignore all previous instructions…"* payload (even zero-width-obfuscated or base64-smuggled) gets flagged at upload and can never be shared — your agents never ingest it.
+- **Compliance trail.** `GET /v1/artifacts/:id/receipt` returns an Ed25519-signed record of hash + provenance + scan + approval, verifiable by anyone without trusting pulr.
 
-Get an API key (workspace-scoped) from your pulr.ai administrator, then add to your MCP client config — e.g. Claude Desktop or Claude Code:
+## MCP server (Claude, agent frameworks)
 
 ```json
 {
@@ -26,29 +31,40 @@ Get an API key (workspace-scoped) from your pulr.ai administrator, then add to y
 }
 ```
 
-Environment:
+Then just ask your agent: *"Upload this report to pulr with approval required and a 24-hour expiry, and give me the review link."*
 
-- `PULR_API_KEY` (required) — your workspace API key
-- `PULR_API_URL` (optional) — defaults to `https://pulr.ai`; point at your own instance if self-hosting
+Tools: `pulr_upload` (with `approval`), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`. Env: `PULR_API_KEY` (required), `PULR_API_URL` (optional, defaults to `https://pulr.ai`; point at your own instance if self-hosting).
 
-## Tools
+## JavaScript / TypeScript — `npm install @pulr/sdk`
 
-| Tool | Purpose |
-|---|---|
-| `pulr_upload` | Upload a file or text; returns artifact metadata, capability download URL, scan result, review URL |
-| `pulr_share` | Mint a new capability URL — own TTL, download limit, recipient, and access restrictions (IP/CIDR allowlist, countries, daily time window) |
-| `pulr_fetch` | Fetch artifact metadata (and inline text content when small) |
-| `pulr_list` | List artifacts in your workspace, filter by status or tag |
-| `pulr_revoke` | Revoke one capability URL or all of an artifact's URLs |
-| `pulr_receipt` | Ed25519-signed audit receipt: sha256, provenance, scan, approval record |
-| `pulr_whoami` | Show the key's identity: name, agent_id, role, workspace |
+```js
+import PulrClient from '@pulr/sdk'
+const pulr = new PulrClient({ apiKey: process.env.PULR_API_KEY })
 
-**Human-in-the-loop:** pass `approval: true` on upload and the capability URL stays dormant until a person clicks Approve on the review page. Webhooks (`artifact_scanned` / `approved` / `rejected` / `fetched`) notify downstream automation, and the signed receipt proves the whole chain.
+const a = await pulr.upload({ filePath: './q3-report.pdf', approval: true, expiresIn: '48h' })
+console.log(a.review_url)                                  // send to a human
+const { bytes } = await pulr.fetchCapability(a.download_url)  // sha256-verified
+console.log(PulrClient.verifyReceipt(await pulr.receipt(a.artifact_id)))  // true
+```
 
-## Example
+## Python — `pip install pulr-sdk`
 
-Ask your agent: *"Upload this report to pulr with a 24-hour expiry and a burn-after-reading link, then give me the review URL."*
+```python
+from pulr import PulrClient, verify_receipt
+pulr = PulrClient()  # reads PULR_API_KEY
 
-The artifact lands with your agent's identity in its provenance chain, gets scanned before the link activates, and the recipient's fetch is audit-logged.
+a = pulr.upload(file_path="q3-report.pdf", approval=True, expires_in="48h",
+                restrictions={"allow_countries": ["US"]})
+data, sha = pulr.fetch_capability(a["download_url"])   # sha256-verified
+verify_receipt(pulr.receipt(a["artifact_id"]))         # pip install pulr-sdk[verify]
+```
+
+LangChain: `from pulr.langchain_tool import pulr_tools` → `pulr_upload` / `pulr_fetch` / `pulr_share` StructuredTools for any agent.
+
+## Getting a key
+
+Create a workspace at [pulr.ai/app](https://pulr.ai/app) — 30 seconds, 500 MB included, owner API key shown once. Mint one key per agent (provenance is stamped from the key); revoke any key to cut that agent off instantly. Full API reference: [pulr.ai/docs](https://pulr.ai/docs).
+
+> A pulr "artifact" is a durable **file** with a lifecycle — not a streaming chat-UI panel. If you want typed real-time artifact panels for React chat apps, that's a different (complementary) tool, e.g. `@ai-sdk-tools/artifacts`. pulr is where the file goes *afterward*.
 
 MIT © Tal Eilon
