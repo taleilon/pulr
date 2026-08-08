@@ -12,7 +12,7 @@ import os
 import urllib.error
 import urllib.request
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = ["PulrClient", "PulrError", "verify_receipt"]
 
 
@@ -24,11 +24,28 @@ class PulrError(Exception):
 
 
 class PulrClient:
-    def __init__(self, api_key=None, base_url="https://pulr.ai"):
+    def __init__(self, api_key=None, base_url="https://pulr.ai", agent_key_pem=None):
+        """agent_key_pem: Ed25519 private key (PKCS8 PEM) registered with the workspace;
+        when set, uploads are signed automatically -> provenance.verified: true.
+        Requires: pip install pulr-sdk[verify]"""
         self.api_key = api_key or os.environ.get("PULR_API_KEY")
         if not self.api_key:
             raise ValueError("PulrClient: api_key required (or set PULR_API_KEY)")
         self.base_url = base_url.rstrip("/")
+        self.agent_key_pem = agent_key_pem
+
+    def _sign_manifest(self, raw):
+        if not self.agent_key_pem:
+            return None
+        try:
+            from cryptography.hazmat.primitives.serialization import load_pem_private_key, Encoding, PublicFormat
+        except ImportError as e:
+            raise ImportError("signed uploads need: pip install pulr-sdk[verify]") from e
+        priv = load_pem_private_key(self.agent_key_pem.encode() if isinstance(self.agent_key_pem, str) else self.agent_key_pem, password=None)
+        pub_der = priv.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        fingerprint = "ak_" + hashlib.sha256(pub_der).hexdigest()[:16]
+        sig = priv.sign(("pulr-manifest-v1\n" + hashlib.sha256(raw).hexdigest()).encode())
+        return {"key": fingerprint, "sig_b64": base64.b64encode(sig).decode()}
 
     def _req(self, method, path, body=None, raw=False):
         req = urllib.request.Request(self.base_url + path, method=method)
@@ -69,6 +86,7 @@ class PulrClient:
         body = {
             "filename": filename or "artifact.bin",
             "content_base64": base64.b64encode(raw).decode(),
+            "signature": self._sign_manifest(raw),
             "mime_type": mime_type,
             "visibility": visibility,
             "expires_in": expires_in,

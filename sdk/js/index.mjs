@@ -4,11 +4,37 @@
 import crypto from 'node:crypto'
 
 export class PulrClient {
-  /** @param {{apiKey: string, baseUrl?: string}} opts */
-  constructor({ apiKey, baseUrl = 'https://pulr.ai' } = {}) {
+  /**
+   * @param {{apiKey: string, baseUrl?: string, agentKeyPem?: string}} opts
+   * agentKeyPem: an Ed25519 private key (PKCS8 PEM) registered via registerAgent();
+   * when set, uploads are automatically signed → provenance.verified: true.
+   */
+  constructor({ apiKey, baseUrl = 'https://pulr.ai', agentKeyPem } = {}) {
     if (!apiKey) throw new Error('PulrClient: apiKey required')
     this.apiKey = apiKey
     this.baseUrl = baseUrl.replace(/\/$/, '')
+    this.agentKeyPem = agentKeyPem || null
+  }
+
+  /** Generate an Ed25519 keypair and register the public key. Returns {fingerprint, privateKeyPem}. */
+  async registerAgent({ agentId } = {}) {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+    const d = await this.#req('POST', '/v1/agents/register', {
+      agent_id: agentId,
+      public_key_pem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    })
+    this.agentKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    return { fingerprint: d.fingerprint, agent_id: d.agent_id, privateKeyPem: this.agentKeyPem }
+  }
+
+  #signManifest(contentBase64) {
+    if (!this.agentKeyPem) return undefined
+    const priv = crypto.createPrivateKey(this.agentKeyPem)
+    const pub = crypto.createPublicKey(priv)
+    const fingerprint = 'ak_' + crypto.createHash('sha256').update(pub.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
+    const sha = crypto.createHash('sha256').update(Buffer.from(contentBase64, 'base64')).digest('hex')
+    const sig = crypto.sign(null, Buffer.from('pulr-manifest-v1\n' + sha), priv)
+    return { key: fingerprint, sig_b64: sig.toString('base64') }
   }
 
   async #req(method, path, body) {
@@ -48,6 +74,7 @@ export class PulrClient {
     return this.#req('POST', '/v1/artifacts', {
       filename: filename || 'artifact.bin',
       content_base64: contentBase64,
+      signature: this.#signManifest(contentBase64),
       mime_type: opts.mimeType,
       visibility: opts.visibility || 'capability',
       expires_in: opts.expiresIn || '24h',

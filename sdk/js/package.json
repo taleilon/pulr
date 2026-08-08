@@ -1,16 +1,36 @@
 {
   "name": "@pulr/sdk",
-  "version": "0.1.0",
-  "description": "Official SDK for pulr.ai — secure file exchange for AI agents: upload, share, fetch, approve, and verify files with provenance, scanning, capability URLs, and signed receipts.",
+  "version": "0.2.0",
+  "description": "Official SDK for pulr.ai \u2014 secure file exchange for AI agents: upload, share, fetch, approve, and verify files with provenance, scanning, capability URLs, and signed receipts.",
   "type": "module",
   "main": "index.mjs",
   "types": "index.d.ts",
-  "files": ["index.mjs", "index.d.ts", "README.md"],
-  "engines": { "node": ">=18" },
-  "keywords": ["pulr", "ai-agents", "file-exchange", "artifacts", "capability-urls", "provenance", "mcp"],
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "pulr",
+    "ai-agents",
+    "file-exchange",
+    "artifacts",
+    "capability-urls",
+    "provenance",
+    "mcp"
+  ],
   "author": "Tal Eilon",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/taleilon/pulr.git", "directory": "sdk/js" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taleilon/pulr.git",
+    "directory": "sdk/js"
+  },
   "homepage": "https://pulr.ai",
-  "bugs": { "url": "https://github.com/taleilon/pulr/issues" }
+  "bugs": {
+    "url": "https://github.com/taleilon/pulr/issues"
+  }
 }

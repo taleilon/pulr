@@ -10,9 +10,22 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+import crypto from 'node:crypto'
 
 const API = (process.env.PULR_API_URL || 'https://pulr.ai').replace(/\/$/, '')
 const KEY = process.env.PULR_API_KEY
+// Optional attestation: PULR_AGENT_KEY_FILE = path to an Ed25519 private key (PKCS8 PEM)
+// registered via /v1/agents/register — uploads are then signed (provenance.verified: true).
+const AGENT_KEY_PEM = process.env.PULR_AGENT_KEY_FILE && fs.existsSync(process.env.PULR_AGENT_KEY_FILE)
+  ? fs.readFileSync(process.env.PULR_AGENT_KEY_FILE, 'utf8') : null
+function signManifest(contentBase64) {
+  if (!AGENT_KEY_PEM) return undefined
+  const priv = crypto.createPrivateKey(AGENT_KEY_PEM)
+  const pub = crypto.createPublicKey(priv)
+  const fingerprint = 'ak_' + crypto.createHash('sha256').update(pub.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
+  const sha = crypto.createHash('sha256').update(Buffer.from(contentBase64, 'base64')).digest('hex')
+  return { key: fingerprint, sig_b64: crypto.sign(null, Buffer.from('pulr-manifest-v1\n' + sha), priv).toString('base64') }
+}
 const VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 const TOOLS = [
@@ -140,6 +153,7 @@ async function callTool(name, args = {}) {
     return api('POST', '/v1/artifacts', {
       filename,
       content_base64,
+      signature: signManifest(content_base64),
       mime_type: args.mime_type,
       visibility: args.visibility || 'capability',
       expires_in: args.expires_in || '24h',
