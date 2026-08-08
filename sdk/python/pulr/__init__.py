@@ -71,7 +71,7 @@ class PulrClient:
     def upload(self, content=None, file_path=None, filename=None, mime_type=None,
                visibility="capability", expires_in="24h", max_downloads=None,
                approval=False, description=None, tags=None, provenance=None,
-               restrictions=None):
+               restrictions=None, notify=None):
         """Upload bytes/str/file. Returns the artifact dict (download_url, review_url, scan, ...)."""
         if file_path:
             with open(file_path, "rb") as f:
@@ -95,6 +95,7 @@ class PulrClient:
             "tags": tags,
             "provenance": provenance,
             "restrictions": restrictions,
+            "notify": notify,
         }
         if approval:
             body["approval"] = True
@@ -131,10 +132,10 @@ class PulrClient:
             raise PulrError(500, "integrity_failure", f"expected {expected}, got {digest}")
         return raw, digest
 
-    def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None):
+    def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None, notify=None):
         return self._req("POST", f"/v1/artifacts/{artifact_id}/share", {
             "expires_in": expires_in, "max_downloads": max_downloads,
-            "recipient": recipient, "restrictions": restrictions,
+            "recipient": recipient, "restrictions": restrictions, "notify": notify,
         })
 
     def list(self, status=None, tag=None, limit=None):

@@ -48,6 +48,8 @@ const TOOLS = [
         agent_id: { type: 'string', description: 'Provenance identity, e.g. agent:claude:main' },
         workflow: { type: 'string' },
         model: { type: 'string' },
+        notify_email: { type: 'string', description: 'Email the download link to this recipient (from files@pulr.ai), with expiry/limit terms stated' },
+        notify_message: { type: 'string', description: 'Optional note included in the notification email' },
       },
     },
   },
@@ -61,6 +63,8 @@ const TOOLS = [
         expires_in: { type: 'string' },
         max_downloads: { type: 'number' },
         recipient: { type: 'string' },
+        notify_email: { type: 'string', description: 'Email this new download link to a recipient' },
+        notify_message: { type: 'string' },
         restrictions: {
           type: 'object',
           description: 'All conditions must pass. Denials are audit-logged.',
@@ -161,12 +165,14 @@ async function callTool(name, args = {}) {
       approval: args.approval === true || undefined,
       description: args.description,
       tags: args.tags,
+      notify: args.notify_email ? { email: args.notify_email, message: args.notify_message } : undefined,
       // omit agent_id when unspecified so the server derives identity from the API key
       provenance: { agent_id: args.agent_id, workflow: args.workflow, model: args.model },
     })
   }
   if (name === 'pulr_share') {
-    const { artifact_id, ...rest } = args
+    const { artifact_id, notify_email, notify_message, ...rest } = args
+    if (notify_email) rest.notify = { email: notify_email, message: notify_message }
     return api('POST', `/v1/artifacts/${artifact_id}/share`, rest)
   }
   if (name === 'pulr_fetch') {

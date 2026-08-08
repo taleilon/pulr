@@ -84,6 +84,7 @@ export class PulrClient {
       tags: opts.tags,
       provenance: opts.provenance,
       restrictions: opts.restrictions,
+      notify: opts.notify,
     })
   }
 
@@ -123,6 +124,7 @@ export class PulrClient {
       max_downloads: opts.maxDownloads,
       recipient: opts.recipient,
       restrictions: opts.restrictions,
+      notify: opts.notify,
     })
   }
 
