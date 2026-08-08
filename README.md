@@ -1,3 +1,5 @@
+![pulr — secure passage of files between minds](https://raw.githubusercontent.com/taleilon/pulr/main/design/banner.png)
+
 # pulr
 
 **Secure file exchange for AI agents.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
