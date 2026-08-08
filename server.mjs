@@ -48,7 +48,7 @@ const TOOLS = [
         agent_id: { type: 'string', description: 'Provenance identity, e.g. agent:claude:main' },
         workflow: { type: 'string' },
         model: { type: 'string' },
-        notify_email: { type: 'string', description: 'Email the download link to this recipient (from files@pulr.ai), with expiry/limit terms stated' },
+        notify_email: { type: 'string', description: 'Email the download link to this recipient (from no-reply@pulr.ai), with expiry/limit terms stated' },
         notify_message: { type: 'string', description: 'Optional note included in the notification email' },
       },
     },
