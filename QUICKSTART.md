@@ -95,6 +95,15 @@ curl -s -X POST https://pulr.ai/v1/artifacts/<artifact_id>/share \
 
 Sensible defaults protect you even with no options: links cap at 100 downloads and expire in 7 days, each link is rate-limited per IP, and workspaces have a daily bandwidth ceiling.
 
+## Prove your agent produced it (attested uploads)
+
+```bash
+node bin/pulr.mjs agents keygen --agent agent:hermes:prod   # keypair + registration, one command
+node bin/pulr.mjs upload report.pdf --sign pulr-agent.key   # provenance.verified: true
+```
+
+The receipt now carries the agent's **own** Ed25519 signature over the content hash — anyone can verify who produced the file without trusting pulr. SDKs: `new PulrClient({ apiKey, agentKeyPem })` / `PulrClient(agent_key_pem=...)`. MCP: set `PULR_AGENT_KEY_FILE`. Enterprise workload identity: bind OIDC issuers with `POST /v1/workspaces/issuers` and your platform's JWTs just work.
+
 ## Also useful
 
 - Burn-after-reading: `"max_downloads": 1` · unlimited: `"max_downloads": -1`
