@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+// mcp-server-pulr — MCP (stdio) server exposing pulr.ai artifact tools to agent frameworks.
+// Tools: pulr_upload, pulr_share, pulr_fetch, pulr_list, pulr_revoke
+// Env: PULR_API_URL (default http://localhost:5230), PULR_API_KEY (required)
+//
+// Claude Desktop / Claude Code config:
+//   { "mcpServers": { "pulr": { "command": "node", "args": ["<path>/pulr/mcp/server.mjs"],
+//       "env": { "PULR_API_KEY": "pulr_sk_..." } } } }
+
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+
+const API = (process.env.PULR_API_URL || 'https://pulr.ai').replace(/\/$/, '')
+const KEY = process.env.PULR_API_KEY
+const VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+
+const TOOLS = [
+  {
+    name: 'pulr_upload',
+    description: 'Upload a file or text content to pulr.ai. Returns artifact metadata including a capability download URL (unless visibility=private), sha256, scan results, and a human review URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file_path: { type: 'string', description: 'Local path of file to upload (alternative to content)' },
+        content: { type: 'string', description: 'Raw text content to upload (alternative to file_path)' },
+        filename: { type: 'string' },
+        mime_type: { type: 'string' },
+        visibility: { type: 'string', enum: ['private', 'capability', 'public'], description: 'Default: capability' },
+        expires_in: { type: 'string', description: 'e.g. "1h", "24h", "7d"' },
+        max_downloads: { type: 'number' },
+        approval: { type: 'boolean', description: 'Require human approval before capability URLs release the file. A reviewer approves/rejects on the review page; webhooks fire on the decision.' },
+        description: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        agent_id: { type: 'string', description: 'Provenance identity, e.g. agent:claude:main' },
+        workflow: { type: 'string' },
+        model: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'pulr_share',
+    description: 'Create a new capability URL for an existing pulr.ai artifact, optionally with its own TTL, download limit, recipient, and access restrictions (IP/CIDR allowlist, countries, daily time window).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        artifact_id: { type: 'string' },
+        expires_in: { type: 'string' },
+        max_downloads: { type: 'number' },
+        recipient: { type: 'string' },
+        restrictions: {
+          type: 'object',
+          description: 'All conditions must pass. Denials are audit-logged.',
+          properties: {
+            allow_ips: { type: 'array', items: { type: 'string' }, description: 'Exact IPs or IPv4 CIDR blocks' },
+            allow_countries: { type: 'array', items: { type: 'string' }, description: 'ISO 3166 codes, e.g. ["US","IL"]' },
+            allow_hours: {
+              type: 'object',
+              properties: { from: { type: 'string' }, to: { type: 'string' }, tz: { type: 'string' } },
+              description: 'Daily window, HH:MM; from>to wraps midnight; IANA tz (default UTC)',
+            },
+          },
+        },
+      },
+      required: ['artifact_id'],
+    },
+  },
+  {
+    name: 'pulr_fetch',
+    description: 'Fetch a pulr.ai artifact\'s metadata (and text content when small and textual) by artifact_id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        artifact_id: { type: 'string' },
+        include_content: { type: 'boolean', description: 'Include text content inline if <100KB and textual' },
+      },
+      required: ['artifact_id'],
+    },
+  },
+  {
+    name: 'pulr_list',
+    description: 'List artifacts in the pulr.ai workspace, optionally filtered by status or tag.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['active', 'expired', 'quarantined'] },
+        tag: { type: 'string' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'pulr_receipt',
+    description: 'Fetch the Ed25519-signed audit receipt for an artifact: sha256, provenance chain, scan result, and approval record — verifiable proof of what was produced, scanned, and approved.',
+    inputSchema: {
+      type: 'object',
+      properties: { artifact_id: { type: 'string' } },
+      required: ['artifact_id'],
+    },
+  },
+  {
+    name: 'pulr_whoami',
+    description: 'Show the identity behind the configured pulr.ai API key: key name, agent_id, role, and workspace.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'pulr_revoke',
+    description: 'Revoke a specific capability URL, or all capability URLs for an artifact.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        artifact_id: { type: 'string' },
+        capability_url: { type: 'string' },
+      },
+    },
+  },
+]
+
+async function api(method, p, body) {
+  const r = await fetch(API + p, {
+    method,
+    headers: { authorization: `Bearer ${KEY}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await r.json()
+  if (!r.ok) throw new Error(`pulr API ${r.status}: ${JSON.stringify(data)}`)
+  return data
+}
+
+async function callTool(name, args = {}) {
+  if (name === 'pulr_upload') {
+    let content_base64, filename = args.filename
+    if (args.file_path) {
+      content_base64 = fs.readFileSync(args.file_path).toString('base64')
+      filename = filename || path.basename(args.file_path)
+    } else if (typeof args.content === 'string') {
+      content_base64 = Buffer.from(args.content, 'utf8').toString('base64')
+      filename = filename || 'artifact.txt'
+    } else throw new Error('file_path or content required')
+    return api('POST', '/v1/artifacts', {
+      filename,
+      content_base64,
+      mime_type: args.mime_type,
+      visibility: args.visibility || 'capability',
+      expires_in: args.expires_in || '24h',
+      max_downloads: args.max_downloads,
+      approval: args.approval === true || undefined,
+      description: args.description,
+      tags: args.tags,
+      // omit agent_id when unspecified so the server derives identity from the API key
+      provenance: { agent_id: args.agent_id, workflow: args.workflow, model: args.model },
+    })
+  }
+  if (name === 'pulr_share') {
+    const { artifact_id, ...rest } = args
+    return api('POST', `/v1/artifacts/${artifact_id}/share`, rest)
+  }
+  if (name === 'pulr_fetch') {
+    const meta = await api('GET', `/v1/artifacts/${args.artifact_id}`)
+    if (args.include_content && meta.size_bytes < 100 * 1024 && /^(text\/|application\/json)/.test(meta.mime_type || '')) {
+      const r = await fetch(`${API}/v1/artifacts/${args.artifact_id}/download`, { headers: { authorization: `Bearer ${KEY}` } })
+      if (r.ok) meta.content = await r.text()
+    }
+    return meta
+  }
+  if (name === 'pulr_list') {
+    const q = new URLSearchParams()
+    if (args.status) q.set('status', args.status)
+    if (args.tag) q.set('tag', args.tag)
+    if (args.limit) q.set('limit', String(args.limit))
+    return api('GET', `/v1/artifacts${q.size ? '?' + q : ''}`)
+  }
+  if (name === 'pulr_receipt') return api('GET', `/v1/artifacts/${args.artifact_id}/receipt`)
+  if (name === 'pulr_whoami') return api('GET', '/v1/whoami')
+  if (name === 'pulr_revoke') return api('POST', '/v1/capabilities/revoke', args)
+  throw new Error(`unknown tool: ${name}`)
+}
+
+// ---- MCP stdio transport (newline-delimited JSON-RPC 2.0) ----
+
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
+
+const rl = readline.createInterface({ input: process.stdin, terminal: false })
+rl.on('line', async line => {
+  line = line.trim()
+  if (!line) return
+  let req
+  try { req = JSON.parse(line) } catch { return }
+  const { id, method, params } = req
+  if (method === 'initialize') {
+    return send({ jsonrpc: '2.0', id, result: {
+      protocolVersion: params?.protocolVersion || '2024-11-05',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'mcp-server-pulr', version: VERSION },
+    } })
+  }
+  if (method === 'notifications/initialized' || id === undefined) return
+  if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } })
+  if (method === 'tools/call') {
+    try {
+      const result = await callTool(params.name, params.arguments)
+      return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] } })
+    } catch (err) {
+      return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true } })
+    }
+  }
+  if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} })
+  send({ jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${method}` } })
+})
