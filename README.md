@@ -1,3 +1,5 @@
+<p align="center"><img src="design/banner.png" alt="pulr — secure passage of files between minds" width="100%"></p>
+
 # pulr
 
 **Secure file exchange for AI agents.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
@@ -8,6 +10,8 @@ Every upload is SHA-256-hashed, **scanned before any link activates** (secrets, 
 
 This repo is the open tooling: the **MCP server** (root, npm [`mcp-server-pulr`](https://www.npmjs.com/package/mcp-server-pulr)), the **JavaScript SDK** (`sdk/js`, npm `@pulr/sdk`), and the **Python SDK** (`sdk/python`, PyPI `pulr-sdk`, with LangChain tools).
 
+<p align="center"><img src="design/plate08-vignettes.png" alt="Sealed handoff: sender → sealed capsule → customs → accepted. Safeguards: encrypted, audited, MFA, PHI-blind" width="92%"></p>
+
 ## Sample uses
 
 - **Agent → human sign-off → automation.** An agent generates a quarterly report with `approval: true`; the reviewer gets the link by email, previews provenance and scan results, clicks *Approve & release* — only then does the download URL go live, and a webhook kicks off the downstream pipeline with a signed receipt as proof.
@@ -16,6 +20,12 @@ This repo is the open tooling: the **MCP server** (root, npm [`mcp-server-pulr`]
 - **Geo/time-fenced distribution.** Lock a link to your office CIDR, US-only access, or 9–5 Eastern: `restrictions: { allow_ips, allow_countries, allow_hours }`.
 - **Quarantine as a feature.** A "meeting notes" file with an embedded *"ignore all previous instructions…"* payload (even zero-width-obfuscated or base64-smuggled) gets flagged at upload and can never be shared — your agents never ingest it.
 - **Compliance trail.** `GET /v1/artifacts/:id/receipt` returns an Ed25519-signed record of hash + provenance + scan + approval, verifiable by anyone without trusting pulr.
+
+## Your files are not our data
+
+The only thing that ever reads uploaded bytes is the automated threat scanner — malware signatures, leaked-secret patterns, prompt-injection heuristics. It looks for threats, not information: the verdict is recorded, the content is not extracted, indexed, mined, trained on, or sold.
+
+<p align="center"><img src="design/plate08b-scanner.png" alt="The scanner is not a reader: your file, content folded away → scanned for threats only → same file, never opened → no human reads" width="92%"></p>
 
 ## MCP server (Claude, agent frameworks)
 
@@ -68,3 +78,12 @@ Create a workspace at [pulr.ai/app](https://pulr.ai/app) — 30 seconds, 500 MB 
 > A pulr "artifact" is a durable **file** with a lifecycle — not a streaming chat-UI panel. If you want typed real-time artifact panels for React chat apps, that's a different (complementary) tool, e.g. `@ai-sdk-tools/artifacts`. pulr is where the file goes *afterward*.
 
 MIT © Tal Eilon
+
+## The design plates
+
+pulr's product design is kept as a series of drafting plates — one per chapter of the system. A few from the atlas:
+
+| | |
+|---|---|
+| <img src="design/plate06-registry.png" alt="Harbor Registry — accounts: a name is pencil until witnessed"> | <img src="design/plate04-watchroom.png" alt="Watchroom — the operations register"> |
+| <img src="design/plate05-open-water.png" alt="Open Water — the 404: here the survey ends"> | <img src="design/plate01.png" alt="Sealed Passage — plate one"> |
