@@ -177,13 +177,41 @@ export class PulrClient {
     })
   }
 
-  /** List workspace artifacts. */
+  /** List files. Defaults to the key's own workspace; pass workspaceId to read a
+   *  sibling workspace on the same account (needs an account-scoped key). */
   async list(opts = {}) {
     const q = new URLSearchParams()
+    if (opts.workspaceId) q.set('workspace', opts.workspaceId)
     if (opts.status) q.set('status', opts.status)
+    if (opts.direction) q.set('direction', opts.direction)
     if (opts.tag) q.set('tag', opts.tag)
     if (opts.limit) q.set('limit', String(opts.limit))
+    if (opts.offset) q.set('offset', String(opts.offset))
     return (await this.#req('GET', `/v1/artifacts${q.size ? '?' + q : ''}`)).artifacts
+  }
+
+  /** Every workspace on this account (account-scoped key required). */
+  async workspaces() {
+    return (await this.#req('GET', '/v1/account/workspaces')).workspaces
+  }
+
+  /** Create a workspace on this account. Returns its id, address and owner key (shown once). */
+  createWorkspace(name, opts = {}) {
+    return this.#req('POST', '/v1/account/workspaces', { name, key_name: opts.keyName, agent_id: opts.agentId })
+  }
+
+  /** Rename a workspace, rotate its receiving address, or pause inbound deliveries. */
+  updateWorkspace(workspaceId, changes = {}) {
+    return this.#req('PATCH', `/v1/account/workspaces/${workspaceId}`, {
+      name: changes.name,
+      rotate_address: changes.rotateAddress,
+      address_paused: changes.addressPaused,
+    })
+  }
+
+  /** Permanently delete a workspace and everything in it. `confirm` must equal its name. */
+  deleteWorkspace(workspaceId, confirm) {
+    return this.#req('DELETE', `/v1/account/workspaces/${workspaceId}`, { confirm })
   }
 
   /** Revoke one capability URL or all of an artifact's URLs. */

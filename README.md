@@ -27,6 +27,24 @@ The only thing that ever reads uploaded bytes is the automated threat scanner �
 
 <p align="center"><img src="design/plate08b-scanner.png" alt="The scanner is not a reader: your file, content folded away → scanned for threats only → same file, never opened → no human reads" width="92%"></p>
 
+## Many workspaces on one account
+
+An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own receiving address**, quota, keys, inbox and audit trail; files never cross between them.
+
+**Keys carry a scope.** A normal key is sealed inside the workspace that issued it. To manage the account you mint an **account-scoped** key (dashboard → Keys → *account-wide*, or `POST /v1/keys {"scope":"account"}`). Only a signed-in owner or an existing account key can mint one, so a workspace key can never promote itself.
+
+```bash
+curl https://pulr.ai/v1/account/workspaces  -H "Authorization: Bearer $PULR_ACCOUNT_KEY"          # list
+curl -X POST   https://pulr.ai/v1/account/workspaces        -d '{"name":"Client Alpha"}'          # create
+curl -X PATCH  https://pulr.ai/v1/account/workspaces/ws_123 -d '{"rotate_address":true}'          # modify
+curl -X DELETE https://pulr.ai/v1/account/workspaces/ws_123 -d '{"confirm":"Client Alpha"}'       # delete
+curl "https://pulr.ai/v1/artifacts?workspace=ws_123"                                              # files in one workspace
+```
+
+Deleting removes files, links, inbox and audit trail permanently, so the API asks for the name back and refuses to delete an account's last workspace. Rotating an address invalidates the old one immediately.
+
+As MCP tools: `pulr_workspaces`, `pulr_workspace_create`, `pulr_workspace_update`, `pulr_workspace_delete`, and `pulr_list` with `workspace_id`.
+
 ## MCP server (Claude, agent frameworks)
 
 ```json

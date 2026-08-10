@@ -11,8 +11,9 @@ import json
 import os
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = ["PulrClient", "PulrError", "verify_receipt"]
 
 
@@ -187,9 +188,39 @@ class PulrClient:
             "recipient": recipient, "restrictions": restrictions, "notify": notify,
         })
 
-    def list(self, status=None, tag=None, limit=None):
-        q = "&".join(f"{k}={v}" for k, v in (("status", status), ("tag", tag), ("limit", limit)) if v)
-        return self._req("GET", f"/v1/artifacts{'?' + q if q else ''}")["artifacts"]
+    def list(self, *, workspace_id=None, status=None, direction=None, tag=None, limit=None, offset=None):
+        """List files. Defaults to the key's own workspace; pass workspace_id to read a
+        sibling workspace on the same account (needs an account-scoped key)."""
+        q = {}
+        if workspace_id: q["workspace"] = workspace_id
+        if status: q["status"] = status
+        if direction: q["direction"] = direction
+        if tag: q["tag"] = tag
+        if limit: q["limit"] = limit
+        if offset: q["offset"] = offset
+        return self._req("GET", "/v1/artifacts" + ("?" + urlencode(q) if q else ""))["artifacts"]
+
+    # ---- workspaces (account-scoped key required) ----
+
+    def workspaces(self):
+        """Every workspace on this account, with address, file count and inbox depth."""
+        return self._req("GET", "/v1/account/workspaces")["workspaces"]
+
+    def create_workspace(self, name, *, key_name=None, agent_id=None):
+        """Create a workspace. Returns its id, receiving address and owner key (shown once)."""
+        return self._req("POST", "/v1/account/workspaces", {"name": name, "key_name": key_name, "agent_id": agent_id})
+
+    def update_workspace(self, workspace_id, *, name=None, rotate_address=None, address_paused=None):
+        """Rename a workspace, rotate its receiving address, or pause inbound deliveries."""
+        body = {}
+        if name is not None: body["name"] = name
+        if rotate_address is not None: body["rotate_address"] = rotate_address
+        if address_paused is not None: body["address_paused"] = address_paused
+        return self._req("PATCH", f"/v1/account/workspaces/{workspace_id}", body)
+
+    def delete_workspace(self, workspace_id, confirm):
+        """Permanently delete a workspace and everything in it. `confirm` must equal its name."""
+        return self._req("DELETE", f"/v1/account/workspaces/{workspace_id}", {"confirm": confirm})
 
     def revoke(self, artifact_id=None, capability_url=None):
         return self._req("POST", "/v1/capabilities/revoke", {

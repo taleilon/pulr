@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // mcp-server-pulr — MCP (stdio) server exposing pulr.ai artifact tools to agent frameworks.
 // Tools: pulr_upload, pulr_send, pulr_inbox, pulr_accept, pulr_reject, pulr_address,
-//        pulr_share, pulr_fetch, pulr_list, pulr_receipt, pulr_whoami, pulr_revoke
+//        pulr_share, pulr_fetch, pulr_list, pulr_receipt, pulr_whoami, pulr_revoke,
+//        pulr_workspaces, pulr_workspace_create, pulr_workspace_update, pulr_workspace_delete
 // Env: PULR_API_URL (default http://localhost:5230), PULR_API_KEY (required)
 //
 // Claude Desktop / Claude Code config:
@@ -142,14 +143,60 @@ const TOOLS = [
   },
   {
     name: 'pulr_list',
-    description: 'List artifacts in the pulr.ai workspace, optionally filtered by status or tag.',
+    description: 'List files in a pulr.ai workspace, newest first. Defaults to the workspace behind the API key; pass workspace_id to list a different workspace on the same account (requires an account-scoped key — see pulr_workspaces).',
     inputSchema: {
       type: 'object',
       properties: {
-        status: { type: 'string', enum: ['active', 'expired', 'quarantined'] },
+        workspace_id: { type: 'string', description: 'List files in this workspace instead of the key\'s own. Must belong to the same account.' },
+        status: { type: 'string', enum: ['active', 'expired', 'quarantined', 'pending_approval', 'suspended'] },
+        direction: { type: 'string', enum: ['outgoing', 'incoming'], description: 'outgoing = files this workspace sent; incoming = files accepted into it' },
         tag: { type: 'string' },
         limit: { type: 'number' },
+        offset: { type: 'number' },
       },
+    },
+  },
+  {
+    name: 'pulr_workspaces',
+    description: 'List every workspace on this account, with each one\'s receiving address, file count, storage used and how many files await acceptance. Requires an account-scoped API key; a workspace-scoped key can only see its own workspace.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'pulr_workspace_create',
+    description: 'Create a new workspace on this account. It arrives with its own receiving address and its own owner API key, returned once. Requires an account-scoped API key.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '2–40 characters: letters, digits, spaces and . _ -' },
+        key_name: { type: 'string', description: 'name for the workspace\'s first key (default "owner")' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'pulr_workspace_update',
+    description: 'Rename a workspace, rotate its receiving address, or pause/resume inbound deliveries. Requires an account-scoped API key.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace_id: { type: 'string' },
+        name: { type: 'string', description: 'new name' },
+        rotate_address: { type: 'boolean', description: 'mint a new receiving address; the old one stops working immediately' },
+        address_paused: { type: 'boolean', description: 'true stops the workspace accepting new deliveries' },
+      },
+      required: ['workspace_id'],
+    },
+  },
+  {
+    name: 'pulr_workspace_delete',
+    description: 'Permanently delete a workspace and everything in it — files, download links, inbox and audit trail. Irreversible. You must pass confirm exactly equal to the workspace name. Requires an account-scoped API key, and the account\'s last remaining workspace cannot be deleted.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace_id: { type: 'string' },
+        confirm: { type: 'string', description: 'the exact workspace name, as a deliberate confirmation' },
+      },
+      required: ['workspace_id', 'confirm'],
     },
   },
   {
@@ -256,10 +303,27 @@ async function callTool(name, args = {}) {
   }
   if (name === 'pulr_list') {
     const q = new URLSearchParams()
+    if (args.workspace_id) q.set('workspace', args.workspace_id)
     if (args.status) q.set('status', args.status)
+    if (args.direction) q.set('direction', args.direction)
     if (args.tag) q.set('tag', args.tag)
     if (args.limit) q.set('limit', String(args.limit))
+    if (args.offset) q.set('offset', String(args.offset))
     return api('GET', `/v1/artifacts${q.size ? '?' + q : ''}`)
+  }
+  if (name === 'pulr_workspaces') return api('GET', '/v1/account/workspaces')
+  if (name === 'pulr_workspace_create') {
+    return api('POST', '/v1/account/workspaces', { name: args.name, key_name: args.key_name })
+  }
+  if (name === 'pulr_workspace_update') {
+    const body = {}
+    if (args.name != null) body.name = args.name
+    if (args.rotate_address != null) body.rotate_address = args.rotate_address
+    if (args.address_paused != null) body.address_paused = args.address_paused
+    return api('PATCH', `/v1/account/workspaces/${args.workspace_id}`, body)
+  }
+  if (name === 'pulr_workspace_delete') {
+    return api('DELETE', `/v1/account/workspaces/${args.workspace_id}`, { confirm: args.confirm })
   }
   if (name === 'pulr_receipt') return api('GET', `/v1/artifacts/${args.artifact_id}/receipt`)
   if (name === 'pulr_whoami') return api('GET', '/v1/whoami')

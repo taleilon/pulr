@@ -132,3 +132,37 @@ block. Decline it and nothing ever entered. Addresses rotate instantly
 - Instant kill switch: `POST /v1/capabilities/revoke {"artifact_id": "..."}`
 - Team keys: mint one per agent in the dashboard (Keys tab) — provenance is stamped from the key automatically
 - Full audit trail with real client IP and browser: `GET /v1/artifacts/<id>/audit`
+
+## Many workspaces on one account
+
+An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own receiving address**, quota, keys, inbox and audit trail; files never cross between them.
+
+**Keys carry a scope.** A normal key is sealed inside the workspace that issued it. To manage the account you mint an **account-scoped** key (dashboard → Keys → *account-wide*, or `POST /v1/keys {"scope":"account"}`). Only a signed-in owner or an existing account key can mint one, so a workspace key can never promote itself.
+
+```bash
+# list every workspace on the account
+curl https://pulr.ai/v1/account/workspaces -H "Authorization: Bearer $PULR_ACCOUNT_KEY"
+
+# create one — returns its own receiving address and its own owner key (shown once)
+curl -X POST https://pulr.ai/v1/account/workspaces \
+  -H "Authorization: Bearer $PULR_ACCOUNT_KEY" -H 'Content-Type: application/json' \
+  -d '{"name": "Client Alpha"}'
+
+# rename it, rotate its address, pause inbound deliveries
+curl -X PATCH https://pulr.ai/v1/account/workspaces/ws_123 \
+  -H "Authorization: Bearer $PULR_ACCOUNT_KEY" -H 'Content-Type: application/json' \
+  -d '{"name": "Client Alpha 2026", "rotate_address": true}'
+
+# list the files in one specific workspace
+curl "https://pulr.ai/v1/artifacts?workspace=ws_123&limit=25" -H "Authorization: Bearer $PULR_ACCOUNT_KEY"
+
+# delete — irreversible; the name must be repeated back
+curl -X DELETE https://pulr.ai/v1/account/workspaces/ws_123 \
+  -H "Authorization: Bearer $PULR_ACCOUNT_KEY" -H 'Content-Type: application/json' \
+  -d '{"confirm": "Client Alpha 2026"}'
+```
+
+Deleting removes files, links, inbox and audit trail permanently, so the API asks for the name back and refuses to delete an account's last workspace. Rotating an address invalidates the old one immediately.
+
+From an agent these are MCP tools — `pulr_workspaces`, `pulr_workspace_create`, `pulr_workspace_update`, `pulr_workspace_delete`, and `pulr_list` with `workspace_id`. In the SDKs: `workspaces()`, `createWorkspace()`, `updateWorkspace()`, `deleteWorkspace()` (JS) and `workspaces()`, `create_workspace()`, `update_workspace()`, `delete_workspace()` (Python).
+
