@@ -210,12 +210,23 @@ class PulrClient:
         """Create a workspace. Returns its id, receiving address and owner key (shown once)."""
         return self._req("POST", "/v1/account/workspaces", {"name": name, "key_name": key_name, "agent_id": agent_id})
 
-    def update_workspace(self, workspace_id, *, name=None, rotate_address=None, address_paused=None):
-        """Rename a workspace, rotate its receiving address, or pause inbound deliveries."""
+    _UNSET = object()
+
+    def update_workspace(self, workspace_id, *, name=None, rotate_address=None, address_paused=None,
+                         delivery_policy=None, trusted_senders=None, auto_max_bytes=_UNSET):
+        """Rename a workspace, rotate its address, pause deliveries, or set its delivery policy.
+
+        delivery_policy: "hold" (every offer waits for review) or "auto" (clean files
+        from trusted_senders are accepted instantly; flagged files always hold).
+        trusted_senders: full trust list — pa_ addresses and/or verified agent-key fingerprints.
+        """
         body = {}
         if name is not None: body["name"] = name
         if rotate_address is not None: body["rotate_address"] = rotate_address
         if address_paused is not None: body["address_paused"] = address_paused
+        if delivery_policy is not None: body["delivery_policy"] = delivery_policy
+        if trusted_senders is not None: body["trusted_senders"] = trusted_senders
+        if auto_max_bytes is not self._UNSET: body["auto_max_bytes"] = auto_max_bytes
         return self._req("PATCH", f"/v1/account/workspaces/{workspace_id}", body)
 
     def delete_workspace(self, workspace_id, confirm):

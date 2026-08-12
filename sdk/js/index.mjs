@@ -200,12 +200,15 @@ export class PulrClient {
     return this.#req('POST', '/v1/account/workspaces', { name, key_name: opts.keyName, agent_id: opts.agentId })
   }
 
-  /** Rename a workspace, rotate its receiving address, or pause inbound deliveries. */
+  /** Rename a workspace, rotate its receiving address, pause inbound deliveries, or set its delivery policy. */
   updateWorkspace(workspaceId, changes = {}) {
     return this.#req('PATCH', `/v1/account/workspaces/${workspaceId}`, {
       name: changes.name,
       rotate_address: changes.rotateAddress,
       address_paused: changes.addressPaused,
+      delivery_policy: changes.deliveryPolicy,          // 'hold' | 'auto'
+      trusted_senders: changes.trustedSenders,          // pa_ addresses / verified agent keys
+      auto_max_bytes: changes.autoMaxBytes,
     })
   }
 

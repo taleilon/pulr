@@ -175,7 +175,7 @@ const TOOLS = [
   },
   {
     name: 'pulr_workspace_update',
-    description: 'Rename a workspace, rotate its receiving address, or pause/resume inbound deliveries. Requires an account-scoped API key.',
+    description: 'Rename a workspace, rotate its receiving address, pause/resume inbound deliveries, or set its delivery policy (hold every offer for review, or auto-accept clean files from trusted senders). Requires an account-scoped API key.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,6 +183,9 @@ const TOOLS = [
         name: { type: 'string', description: 'new name' },
         rotate_address: { type: 'boolean', description: 'mint a new receiving address; the old one stops working immediately' },
         address_paused: { type: 'boolean', description: 'true stops the workspace accepting new deliveries' },
+        delivery_policy: { type: 'string', enum: ['hold', 'auto'], description: '"hold" (default) keeps every offered file in the inbox until accepted; "auto" accepts clean files from trusted_senders instantly (flagged files always hold)' },
+        trusted_senders: { type: 'array', items: { type: 'string' }, description: 'full trust list (replaces the previous one): pa_ workspace addresses and/or verified agent-key fingerprints, max 20' },
+        auto_max_bytes: { type: ['number', 'null'], description: 'optional size cap for auto-accept; larger files hold for review. null clears it' },
       },
       required: ['workspace_id'],
     },
@@ -320,6 +323,9 @@ async function callTool(name, args = {}) {
     if (args.name != null) body.name = args.name
     if (args.rotate_address != null) body.rotate_address = args.rotate_address
     if (args.address_paused != null) body.address_paused = args.address_paused
+    if (args.delivery_policy !== undefined) body.delivery_policy = args.delivery_policy
+    if (args.trusted_senders !== undefined) body.trusted_senders = args.trusted_senders
+    if (args.auto_max_bytes !== undefined) body.auto_max_bytes = args.auto_max_bytes
     return api('PATCH', `/v1/account/workspaces/${args.workspace_id}`, body)
   }
   if (name === 'pulr_workspace_delete') {

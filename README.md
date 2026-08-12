@@ -45,6 +45,18 @@ Deleting removes files, links, inbox and audit trail permanently, so the API ask
 
 As MCP tools: `pulr_workspaces`, `pulr_workspace_create`, `pulr_workspace_update`, `pulr_workspace_delete`, and `pulr_list` with `workspace_id`.
 
+### Delivery policy — hold or auto-accept
+
+By default every offered file **holds** in the recipient's inbox until it is reviewed and accepted. For trusted, high-volume agent-to-agent pipelines a workspace can opt into **auto-accept**: clean files from an explicit trust list (sender `pa_` addresses and/or verified agent-key fingerprints) are accepted the instant they arrive — the `file_received` webhook fires with `auto_accepted: true` and the receiving agent fetches the file with its own key. Scanning, quotas, signed receipts and audit are identical to a hand-accepted file; flagged files, unlisted senders and oversized files (if `auto_max_bytes` is set) always fall back to hold. Webhooks stay metadata-only — file bytes are never pushed.
+
+```bash
+curl -X POST https://pulr.ai/v1/workspaces/settings \
+  -H "Authorization: Bearer $PULR_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"delivery_policy": "auto", "trusted_senders": ["pa_9f5f84de..."], "auto_max_bytes": 10485760}'
+```
+
+Or via MCP: `pulr_workspace_update` with `delivery_policy` / `trusted_senders` / `auto_max_bytes`.
+
 ## MCP server (Claude Code, Codex, Claude Desktop)
 
 **Claude Code** — one command:
