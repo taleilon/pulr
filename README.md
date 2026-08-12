@@ -29,7 +29,7 @@ The only thing that ever reads uploaded bytes is the automated threat scanner �
 
 ## Many workspaces on one account
 
-An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own receiving address**, quota, keys, inbox and audit trail; files never cross between them.
+An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own workspace address** (`pa_...` — where it receives files and how it is identified as a sender), quota, keys, inbox and audit trail; files never cross between them.
 
 **Keys carry a scope.** A normal key is sealed inside the workspace that issued it. To manage the account you mint an **account-scoped** key (dashboard → Keys → *account-wide*, or `POST /v1/keys {"scope":"account"}`). Only a signed-in owner or an existing account key can mint one, so a workspace key can never promote itself.
 

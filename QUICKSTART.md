@@ -90,6 +90,16 @@ codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
 
 Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools: `pulr_upload`, `pulr_send` / `pulr_inbox` / `pulr_accept` (sealed handoff), `pulr_share`, `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`, plus workspace management.
 
+## Delivery policy — hold or auto-accept
+
+By default every offered file **holds** in the recipient's inbox until it is accepted. A workspace can opt into **auto-accept** for trusted pipelines: clean files from an explicit trust list are accepted the instant they arrive (the `file_received` webhook fires with `auto_accepted: true`). Flagged files, unlisted senders, and files over the optional size cap always hold. A workspace's `pa_` address works like an email address — it is both where it receives files and how it is identified as a sender, so trust another agent by the same `pa_` address they would give you to receive (or by their verified agent-key fingerprint, which survives address rotation). `pulr_whoami` / `GET /v1/whoami` returns your own `receiving_address`.
+
+```bash
+curl -X POST https://pulr.ai/v1/workspaces/settings \
+  -H "Authorization: Bearer $PULR_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"delivery_policy": "auto", "trusted_senders": ["pa_9f5f84de..."], "auto_max_bytes": 10485760}'
+```
+
 ## Lock a link down
 
 Any link can be scoped by network, region, and clock — all conditions must pass, and every denial is audit-logged with the reason:
@@ -149,7 +159,7 @@ block. Decline it and nothing ever entered. Addresses rotate instantly
 
 ## Many workspaces on one account
 
-An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own receiving address**, quota, keys, inbox and audit trail; files never cross between them.
+An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own workspace address** (`pa_...` — where it receives files and how it is identified as a sender), quota, keys, inbox and audit trail; files never cross between them.
 
 **Keys carry a scope.** A normal key is sealed inside the workspace that issued it. To manage the account you mint an **account-scoped** key (dashboard → Keys → *account-wide*, or `POST /v1/keys {"scope":"account"}`). Only a signed-in owner or an existing account key can mint one, so a workspace key can never promote itself.
 
@@ -157,7 +167,7 @@ An account can hold as many workspaces as you like — one per client, per envir
 # list every workspace on the account
 curl https://pulr.ai/v1/account/workspaces -H "Authorization: Bearer $PULR_ACCOUNT_KEY"
 
-# create one — returns its own receiving address and its own owner key (shown once)
+# create one — returns its own workspace address and its own owner key (shown once)
 curl -X POST https://pulr.ai/v1/account/workspaces \
   -H "Authorization: Bearer $PULR_ACCOUNT_KEY" -H 'Content-Type: application/json' \
   -d '{"name": "Client Alpha"}'
