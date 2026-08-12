@@ -45,7 +45,32 @@ Deleting removes files, links, inbox and audit trail permanently, so the API ask
 
 As MCP tools: `pulr_workspaces`, `pulr_workspace_create`, `pulr_workspace_update`, `pulr_workspace_delete`, and `pulr_list` with `workspace_id`.
 
-## MCP server (Claude, agent frameworks)
+## MCP server (Claude Code, Codex, Claude Desktop)
+
+**Claude Code** — one command:
+
+```bash
+claude mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
+```
+
+Add `--scope project` to write a shareable `.mcp.json` into the repo instead of your user config.
+
+**Codex CLI:**
+
+```bash
+codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
+```
+
+Or declare it in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.pulr]
+command = "npx"
+args = ["-y", "mcp-server-pulr"]
+env = { "PULR_API_KEY" = "pulr_sk_..." }
+```
+
+**Claude Desktop & other MCP clients:**
 
 ```json
 {

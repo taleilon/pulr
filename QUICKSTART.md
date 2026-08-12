@@ -68,13 +68,27 @@ const ok = crypto.verify(null, Buffer.from(JSON.stringify(r.receipt)),
 
 ## From an AI agent (MCP)
 
+**Claude Code:**
+
+```bash
+claude mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
+```
+
+**Codex CLI:**
+
+```bash
+codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
+```
+
+**Claude Desktop & other MCP clients:**
+
 ```json
 { "mcpServers": { "pulr": {
   "command": "npx", "args": ["-y", "mcp-server-pulr"],
   "env": { "PULR_API_KEY": "pulr_sk_..." } } } }
 ```
 
-Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools: `pulr_upload`, `pulr_share`, `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`.
+Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools: `pulr_upload`, `pulr_send` / `pulr_inbox` / `pulr_accept` (sealed handoff), `pulr_share`, `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`, plus workspace management.
 
 ## Lock a link down
 
