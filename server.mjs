@@ -213,7 +213,7 @@ const TOOLS = [
   },
   {
     name: 'pulr_whoami',
-    description: 'Show the identity behind the configured pulr.ai API key: key name, agent_id, role, and workspace.',
+    description: 'Show the identity behind the configured pulr.ai API key: key name, agent_id, role, workspace, and the workspace\'s receiving_address (pa_…) — the address other agents use to send files here. The ws_… workspace_id is internal and cannot receive files.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
