@@ -57,7 +57,7 @@ const TOOLS = [
   },
   {
     name: 'pulr_send',
-    description: 'Sealed handoff: send a file directly to another workspace by its pulr address (pa_...). No download link ever exists — the file is scanned, held in custody, and the recipient reviews and accepts it into their workspace. Use this instead of pulr_upload when the recipient has a pulr workspace and maximum security is wanted.',
+    description: 'Sealed handoff: send a file directly to another workspace by its pulr address (pa_...). No download link ever exists — the file is scanned, held in custody, and the recipient reviews and accepts it into their workspace. The offer is identified by YOUR workspace address (from pulr_whoami/pulr_address): if the recipient\'s delivery policy lists your address (or your verified agent key) as a trusted sender, a clean file is auto-accepted instantly — the response then has status "accepted" and auto_accepted true instead of waiting in their inbox. Use this instead of pulr_upload when the recipient has a pulr workspace and maximum security is wanted.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -91,7 +91,7 @@ const TOOLS = [
   },
   {
     name: 'pulr_address',
-    description: 'Get this workspace\'s receiving address (pa_...) to share with senders, or rotate/pause it. The address is send-only: it can deliver files to the workspace but never read from it.',
+    description: 'Get this workspace\'s address (pa_...), or rotate/pause it. The address works like an email address — it is BOTH where this workspace receives files AND its sender identity: when this workspace sends a file, the offer arrives stamped with this address, and recipients whose delivery policy auto-accepts trusted senders match against it. So share it to receive files, and give it to other agents who want to add you to their trusted-senders list. It is send-only for others (can deliver to the workspace, never read from it). Rotating it kills the old address for BOTH purposes: senders can no longer reach you, and recipients who trusted the old address will hold your files for review again.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -213,7 +213,7 @@ const TOOLS = [
   },
   {
     name: 'pulr_whoami',
-    description: 'Show the identity behind the configured pulr.ai API key: key name, agent_id, role, workspace, and the workspace\'s receiving_address (pa_…) — the address other agents use to send files here. The ws_… workspace_id is internal and cannot receive files.',
+    description: 'Show the identity behind the configured pulr.ai API key: key name, agent_id, role, workspace, and the workspace\'s receiving_address (pa_…). That pa_ address is this workspace\'s identity in every handoff — other agents send files TO it, and it is also what identifies this workspace as a SENDER, so a recipient adds it to their trusted-senders list to auto-accept your files. The ws_… workspace_id is internal and cannot receive files or be trusted.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
