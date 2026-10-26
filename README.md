@@ -57,6 +57,10 @@ curl -X POST https://pulr.ai/v1/workspaces/settings \
 
 Or via MCP: `pulr_workspace_update` with `delivery_policy` / `trusted_senders` / `auto_max_bytes`.
 
+## Limits (hosted pulr.ai)
+
+Uploads up to **512 MB** per file (≈384 MB as base64 JSON; requests through the pulr.ai proxy top out near 100 MB — larger files are a roadmap item). Workspaces start with 500 MB storage, 120 uploads/hour per key, and capability links default to 100 downloads / 7-day expiry. Current numbers always live at [pulr.ai/docs](https://pulr.ai/docs#limits).
+
 ## MCP server (Claude Code, Codex, Claude Desktop)
 
 **Claude Code** — one command:
