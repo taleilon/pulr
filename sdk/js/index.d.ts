@@ -1,9 +1,66 @@
+// Type definitions for @pulr/sdk — kept in step with index.mjs.
+
+/** Self-reported provenance passed on upload. */
 export interface Provenance { agent_id?: string; workflow?: string; model?: string }
+
+/** Provenance as recorded by the server on an artifact. */
+export interface ArtifactProvenance {
+  agent_id: string | null
+  /** name of the API key that uploaded the file */
+  uploaded_by: string
+  workflow: string | null
+  model: string | null
+  /** true when the upload carried a valid signature from a registered Ed25519 agent key */
+  verified: boolean
+  /** fingerprint (ak_…) of the signing key, when verified */
+  agent_key: string | null
+  agent_signature_b64: string | null
+  request_proof: unknown | null
+  created_at: string
+}
+
 export interface Restrictions {
+  /** exact IPs or IPv4 CIDR blocks */
   allow_ips?: string[]
+  /** ISO 3166 country codes */
   allow_countries?: string[]
+  /** daily window, HH:MM; from>to wraps midnight; IANA tz (default UTC) */
   allow_hours?: { from: string; to: string; tz?: string }
 }
+
+export interface ScanFlag { type: string; rule: string; [key: string]: unknown }
+export interface ScanResult {
+  status: 'clean' | 'flagged'
+  flags: ScanFlag[]
+  /** antivirus verdict, e.g. "clean", "skipped", "error", "infected: <signature>" */
+  av?: string
+  checked_at?: string
+}
+
+export interface Approval {
+  status: 'pending' | 'approved' | 'rejected' | 'not_required' | string
+  by?: string
+  at?: string
+  requested_at?: string
+}
+
+/** Where an incoming artifact came from (sealed handoff). */
+export interface HandoffOrigin {
+  offer_id: string
+  from_workspace_id: string
+  from_workspace: string | null
+  from_agent: string | null
+  from_agent_key: string | null
+  source_artifact_id: string
+  source_sha256: string
+  accepted_by: string | null
+  received_at: string
+}
+
+export type Visibility = 'private' | 'capability' | 'public'
+export type ArtifactStatus = 'active' | 'expired' | 'quarantined' | 'pending_approval' | 'suspended' | string
+export type OfferStatus = 'offered' | 'accepted' | 'rejected' | 'expired'
+
 export interface Artifact {
   artifact_id: string
   workspace_id: string
@@ -14,22 +71,34 @@ export interface Artifact {
   mime_type: string
   size_bytes: number
   expires_at: string | null
-  visibility: 'private' | 'capability' | 'public'
-  status: string
-  approval: { status: string; by?: string; at?: string } | null
+  visibility: Visibility
+  status: ArtifactStatus
+  approval: Approval | null
   description: string | null
   tags: string[]
-  provenance: Provenance & { uploaded_by?: string; created_at: string }
-  scan: { status: 'clean' | 'flagged'; flags: { type: string; rule: string }[]; av?: string }
+  parent_id: string | null
+  provenance: ArtifactProvenance
+  scan: ScanResult
+  /** outgoing = uploaded/sent by this workspace; incoming = accepted via sealed handoff */
+  direction: 'outgoing' | 'incoming'
+  origin: HandoffOrigin | null
   created_at: string
 }
+
+export interface Notify { email: string; message?: string }
+
 export interface UploadOptions {
   content?: string
   contentBase64?: string
+  /** Node only */
   filePath?: string
+  /** default "artifact.bin" */
   filename?: string
+  /** inferred from the filename extension when omitted (text/plain for a `content` string) */
   mimeType?: string
-  visibility?: 'private' | 'capability' | 'public'
+  /** default "capability" */
+  visibility?: Visibility
+  /** default "24h" */
   expiresIn?: string
   maxDownloads?: number
   approval?: boolean
@@ -37,8 +106,12 @@ export interface UploadOptions {
   tags?: string[]
   provenance?: Provenance
   restrictions?: Restrictions
+  recipient?: string
+  notify?: Notify
 }
+
 export interface SendOptions {
+  /** recipient workspace address (pa_…) */
   to: string
   content?: string
   contentBase64?: string
@@ -47,54 +120,228 @@ export interface SendOptions {
   mimeType?: string
   message?: string
 }
+
+export interface SendResult extends Artifact {
+  offer_id: string
+  offer_status: OfferStatus
+  offer_expires_at: string
+  sealed: true
+  /** present (true) when the recipient's delivery policy accepted the file instantly */
+  auto_accepted?: true
+}
+
+export interface OfferResult {
+  offer_id: string
+  artifact_id: string
+  status: OfferStatus
+  auto_accepted: boolean
+  expires_at: string
+}
+
 export interface Offer {
   offer_id: string
-  status: 'offered' | 'accepted' | 'rejected' | 'expired'
+  status: OfferStatus
   from: { workspace: string; agent_id?: string; verified: boolean; agent_key: string | null }
   filename: string
   size_bytes: number
   mime_type: string
   sha256: string
-  scan: { status: 'clean' | 'flagged'; flags: unknown[] }
+  scan: { status: 'clean' | 'flagged'; flags: ScanFlag[] }
   agent_signature_b64: string | null
   message: string | null
   created_at: string
   expires_at: string
   accepted_artifact_id: string | null
 }
+
+export interface Page { total: number; limit: number; offset: number }
+export interface InboxPage extends Page { offers: Offer[] }
+export interface ArtifactPage extends Page { artifacts: Artifact[] }
+
+export interface AuditEvent {
+  ts: string
+  event: string
+  artifact_id: string | null
+  detail: string | null
+  capability: string | null
+  ip: string | null
+  ua: string | null
+  [key: string]: unknown
+}
+export interface AuditPage extends Page { events: AuditEvent[] }
+
 export interface ShareOptions {
   expiresIn?: string
   maxDownloads?: number
   recipient?: string
   restrictions?: Restrictions
+  notify?: Notify
 }
+export interface ShareResult {
+  capability_url: string
+  artifact_id: string
+  expires_at: string | null
+  max_downloads: number | null
+  recipient: string | null
+  restrictions: Restrictions | null
+}
+
+export interface ListOptions {
+  /** a sibling workspace on the same account (account-scoped key required) */
+  workspaceId?: string
+  status?: ArtifactStatus
+  direction?: 'outgoing' | 'incoming'
+  tag?: string
+  limit?: number
+  offset?: number
+}
+
+export interface WorkspaceSummary {
+  workspace_id: string
+  name: string
+  address: string
+  address_paused: boolean
+  current: boolean
+  files: number
+  used_bytes: number
+  quota_bytes: number | null
+  inbox_waiting: number
+  created_at: string
+}
+export interface WorkspaceSettings {
+  workspace_id: string
+  name: string
+  address: string
+  address_paused: boolean
+  delivery_policy: 'hold' | 'auto'
+  trusted_senders: string[]
+  auto_max_bytes: number | null
+}
+export interface UpdateWorkspaceChanges {
+  name?: string
+  rotateAddress?: boolean
+  addressPaused?: boolean
+  deliveryPolicy?: 'hold' | 'auto'
+  /** full trust list: pa_ addresses and/or verified agent-key fingerprints */
+  trustedSenders?: string[]
+  /** null clears the cap */
+  autoMaxBytes?: number | null
+}
+
+export interface AddressInfo { address: string; paused: boolean; note?: string }
+
 export interface ReceiptResponse {
-  receipt: Record<string, unknown>
+  receipt: Record<string, unknown> & { artifact?: { artifact_id: string; sha256: string; [key: string]: unknown } }
   signature_b64: string
   algorithm: 'Ed25519'
   public_key_pem: string
+  /** id of the server signing key (see fetchReceiptKey) */
+  kid?: string
 }
+export interface ReceiptKey { kid: string; algorithm: 'Ed25519'; public_key_pem: string }
+export interface VerifyReceiptOptions {
+  /** preferred over the key embedded in the response */
+  publicKeyPem?: string
+  expectedSha256?: string
+  expectedArtifactId?: string
+}
+
+export interface Whoami {
+  key_name: string
+  agent_id: string
+  role: string
+  workspace: {
+    workspace_id: string
+    name: string
+    /** pa_… — where other workspaces send files to, and this workspace's sender identity */
+    receiving_address: string | null
+    address_paused: boolean
+  }
+}
+
+export interface Usage {
+  workspace_id: string
+  used_bytes: number
+  quota_bytes: number | null
+  artifacts: number
+  sent: number
+  received: number
+  keys: number
+  events: number
+  pending: number
+  quarantined: number
+  offered: number
+}
+
+/** Shape of errors thrown by PulrClient methods. Message: `pulr <status>: <error code or text>`. */
+export interface PulrError extends Error {
+  /** HTTP status; 0 for network failures */
+  status: number
+  /** parsed JSON body, or the response text when it was not JSON; null for network failures */
+  body: unknown
+  /** the server's error code when the body was JSON */
+  code?: string
+}
+
 export declare class PulrClient {
-  constructor(opts: { apiKey: string; baseUrl?: string })
+  apiKey: string
+  baseUrl: string
+  agentKeyPem: string | null
+  constructor(opts: { apiKey: string; baseUrl?: string; agentKeyPem?: string })
+
+  /** Register an Ed25519 agent key (generated unless privateKeyPem is given) and sign uploads with it from now on. */
+  registerAgent(opts?: { agentId?: string; privateKeyPem?: string }): Promise<{ fingerprint: string; agent_id: string; privateKeyPem: string }>
+
   upload(opts: UploadOptions): Promise<Artifact>
   get(artifactId: string): Promise<Artifact>
+  /** Bytes with client-side sha256 verification against the recorded hash. */
   download(artifactId: string): Promise<{ bytes: Buffer; sha256: string; filename: string; mimeType: string }>
-  fetchCapability(capabilityUrl: string): Promise<{ bytes: Buffer; sha256: string }>
-  send(opts: SendOptions): Promise<Artifact & { offer_id: string; offer_expires_at: string; sealed: true }>
-  inbox(opts?: { status?: 'offered' | 'accepted' | 'rejected' | 'expired' }): Promise<Offer[]>
+  /**
+   * Fetch a capability URL (no auth). Must be http(s) and — unless allowAnyHost — on this client's host with
+   * a /a/cap_… path. Verified against expectedSha256, else the x-pulr-sha256 header; throws if neither exists.
+   */
+  fetchCapability(capabilityUrl: string, opts?: { expectedSha256?: string; allowAnyHost?: boolean }): Promise<{ bytes: Buffer; sha256: string; mimeType: string | null }>
+  /** Permanently delete an artifact; its capability URLs stop working immediately. */
+  deleteArtifact(artifactId: string): Promise<{ deleted: true }>
+
+  /** Sealed handoff to a pa_ address — no download link is ever created. */
+  send(opts: SendOptions): Promise<SendResult>
+  /** Offer an existing (outgoing) artifact to a pa_ address without re-uploading. */
+  offer(artifactId: string, opts: { to: string; message?: string }): Promise<OfferResult>
+  inbox(opts?: { status?: OfferStatus; limit?: number; offset?: number }): Promise<InboxPage>
   accept(offerId: string): Promise<{ offer_id: string; status: 'accepted'; artifact: Artifact }>
   reject(offerId: string): Promise<{ offer_id: string; status: 'rejected' }>
-  address(): Promise<{ address: string; paused: boolean }>
-  setAddress(opts: { rotate?: boolean; paused?: boolean }): Promise<{ address: string; paused: boolean }>
-  share(artifactId: string, opts?: ShareOptions): Promise<{ capability_url: string; expires_at: string | null; max_downloads: number | null; restrictions: Restrictions | null }>
-  list(opts?: { status?: string; tag?: string; limit?: number }): Promise<Artifact[]>
+  address(): Promise<AddressInfo>
+  /** { paused } must be an explicit boolean; { rotate: true } mints a new address (irreversible). */
+  setAddress(opts: { rotate: true; paused?: boolean } | { rotate?: false; paused: boolean }): Promise<AddressInfo>
+  rotateAddress(): Promise<AddressInfo>
+
+  share(artifactId: string, opts?: ShareOptions): Promise<ShareResult>
+  /** Returns the server page object (artifacts + total/limit/offset). */
+  list(opts?: ListOptions): Promise<ArtifactPage>
   revoke(opts: { artifactId?: string; capabilityUrl?: string }): Promise<{ revoked: number }>
+
+  workspaces(): Promise<{ workspaces: WorkspaceSummary[] }>
+  createWorkspace(name: string, opts?: { keyName?: string; agentId?: string }): Promise<{ workspace_id: string; name: string; api_key: string; address?: string }>
+  updateWorkspace(workspaceId: string, changes: UpdateWorkspaceChanges): Promise<WorkspaceSettings>
+  deleteWorkspace(workspaceId: string, confirm: string): Promise<{ deleted: boolean; [key: string]: unknown }>
+
   receipt(artifactId: string): Promise<ReceiptResponse>
-  static verifyReceipt(receiptResponse: ReceiptResponse): boolean
-  whoami(): Promise<{ key_name: string; agent_id: string; role: string; workspace: { workspace_id: string; name: string } }>
-  usage(): Promise<{ workspace_id: string; used_bytes: number; quota_bytes: number | null; artifacts: number }>
-  audit(artifactId: string): Promise<{ artifact_id: string; events: unknown[] }>
-  createKey(opts: { name: string; agentId?: string }): Promise<{ api_key: string; name: string }>
+  /** The server's current receipt-signing key, published at /.well-known/pulr-receipt-key. */
+  fetchReceiptKey(): Promise<ReceiptKey>
+  /** Verify a receipt's Ed25519 signature (and optional expectations). Never throws; false on malformed input. */
+  static verifyReceipt(receiptResponse: unknown, opts?: VerifyReceiptOptions): boolean
+  /** Verify against the server-published key instead of the embedded one; false on kid mismatch. */
+  verifyReceiptWithServerKey(receiptResponse: unknown, opts?: { expectedSha256?: string; expectedArtifactId?: string }): Promise<boolean>
+
+  whoami(): Promise<Whoami>
+  usage(): Promise<Usage>
+  /** Workspace audit log, newest first. */
+  audit(opts?: { limit?: number; offset?: number }): Promise<AuditPage>
+  /** @deprecated legacy form — use artifactAudit(artifactId) */
+  audit(artifactId: string): Promise<{ artifact_id: string; events: AuditEvent[] }>
+  artifactAudit(artifactId: string): Promise<{ artifact_id: string; events: AuditEvent[] }>
+  createKey(opts: { name: string; agentId?: string }): Promise<{ api_key: string; name: string; agent_id: string; workspace_id: string; scope?: string; note?: string }>
   setWebhook(url: string | null): Promise<{ webhook_url: string | null; webhook_secret: string | null }>
 }
 export default PulrClient

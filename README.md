@@ -104,7 +104,9 @@ env = { "PULR_API_KEY" = "pulr_sk_..." }
 
 Then just ask your agent: *"Upload this report to pulr with approval required and a 24-hour expiry, and give me the review link."*
 
-Tools: `pulr_upload` (with `approval`), `pulr_send` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed workspace-to-workspace handoff — no links), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`. Env: `PULR_API_KEY` (required), `PULR_API_URL` (optional, defaults to `https://pulr.ai`; point at your own instance if self-hosting).
+Tools (21): `pulr_upload` (with `approval`, `restrictions`, `notify_email`), `pulr_send` / `pulr_offer` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed workspace-to-workspace handoff — no links), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_delete`, `pulr_revoke`, `pulr_receipt`, `pulr_audit`, `pulr_usage`, `pulr_whoami`, `pulr_register_agent` (mints or registers an Ed25519 agent key so uploads become attested), plus `pulr_workspaces` / `pulr_workspace_create` / `_update` / `_delete`. Every tool carries MCP `readOnlyHint` / `destructiveHint` annotations.
+
+Env: `PULR_API_KEY` (required — a missing key is reported on every call, never sent as `Bearer undefined`), `PULR_API_URL` (optional, defaults to `https://pulr.ai`; point at your own instance if self-hosting), `PULR_AGENT_KEY_FILE` (optional — path to a registered Ed25519 private key; uploads become signed/attested), `PULR_ALLOWED_ROOTS` (optional — colon-separated absolute directories that `file_path` may read from; defaults to the server's working directory, so a prompt-injected agent cannot upload `~/.ssh` or `/etc`). Files are capped at 512 MB; mime type is inferred from the extension when omitted.
 
 ## JavaScript / TypeScript — `npm install @pulr/sdk`
 
@@ -114,9 +116,12 @@ const pulr = new PulrClient({ apiKey: process.env.PULR_API_KEY })
 
 const a = await pulr.upload({ filePath: './q3-report.pdf', approval: true, expiresIn: '48h' })
 console.log(a.review_url)                                  // send to a human
-const { bytes } = await pulr.fetchCapability(a.download_url)  // sha256-verified
-console.log(PulrClient.verifyReceipt(await pulr.receipt(a.artifact_id)))  // true
+const { bytes } = await pulr.fetchCapability(a.download_url, { expectedSha256: a.sha256 })  // sha256-verified
+console.log(await pulr.verifyReceiptWithServerKey(await pulr.receipt(a.artifact_id)))  // true — key pinned from /.well-known/pulr-receipt-key
+const { offers } = await pulr.inbox()                      // 0.5.0: page objects, not bare arrays
 ```
+
+0.5.0: `inbox()` / `list()` / `workspaces()` return the server's page object (`{ offers | artifacts | workspaces, total, limit, offset }`); errors are `PulrError`s with `status` / `code` / `body`; `fetchCapability` only follows capability URLs on the client's own host and refuses bytes it cannot verify; new `deleteArtifact`, `offer`, `audit`, `registerAgent`, `rotateAddress`, `fetchReceiptKey`, `verifyReceiptWithServerKey`.
 
 ## Python — `pip install pulr-sdk`
 
@@ -126,11 +131,14 @@ pulr = PulrClient()  # reads PULR_API_KEY
 
 a = pulr.upload(file_path="q3-report.pdf", approval=True, expires_in="48h",
                 restrictions={"allow_countries": ["US"]})
-data, sha = pulr.fetch_capability(a["download_url"])   # sha256-verified
-verify_receipt(pulr.receipt(a["artifact_id"]))         # pip install pulr-sdk[verify]
+data, sha = pulr.fetch_capability(a["download_url"], expected_sha256=a["sha256"])   # sha256-verified
+pulr.verify_receipt_with_server_key(pulr.receipt(a["artifact_id"]))   # pip install pulr-sdk[verify]; key pinned from /.well-known
+offers = pulr.inbox()["offers"]                        # 0.5.0: page dicts, not bare lists
 ```
 
-LangChain: `from pulr.langchain_tool import pulr_tools` → `pulr_upload` / `pulr_fetch` / `pulr_share` StructuredTools for any agent.
+0.5.0: `inbox()` / `list()` / `workspaces()` return the server's page dict; `PulrError` carries `.status` / `.code` / `.body`; `fetch_capability` never follows `file://` and only accepts capability URLs on the client's own host; new `delete_artifact`, `offer`, `audit`, `register_agent`, `rotate_address`, `fetch_receipt_key`, `verify_receipt_with_server_key`.
+
+LangChain: `from pulr.langchain_tool import pulr_tools` → `pulr_upload` / `pulr_fetch_capability` / `pulr_share` StructuredTools for any agent.
 
 ## Getting a key
 

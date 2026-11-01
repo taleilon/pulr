@@ -3,11 +3,16 @@
     from pulr import PulrClient
     from pulr.langchain_tool import pulr_tools
 
-    tools = pulr_tools(PulrClient())   # reads PULR_API_KEY
-    # -> [pulr_upload, pulr_fetch, pulr_share] StructuredTools for any agent
+    tools = pulr_tools(PulrClient())   # reads PULR_API_KEY (and PULR_API_URL)
+    # -> [pulr_upload, pulr_fetch_capability, pulr_share] StructuredTools for any agent
+
+Note: the fetch tool is named pulr_fetch_capability — it takes a capability URL, unlike the
+MCP server's pulr_fetch, which takes an artifact_id.
 """
 
 import json
+
+from . import PulrError
 
 
 def pulr_tools(client):
@@ -23,11 +28,16 @@ def pulr_tools(client):
         the link until a human approves on the review page."""
         a = client.upload(content=content, filename=filename, expires_in=expires_in,
                           approval=approval, description=description or None)
-        return json.dumps({k: a[k] for k in ("artifact_id", "download_url", "review_url", "sha256", "status")})
+        return json.dumps({k: a.get(k) for k in ("artifact_id", "download_url", "review_url", "sha256", "status")})
 
-    def fetch(capability_url: str) -> str:
-        """Fetch a pulr.ai capability URL and return its text content (sha256-verified)."""
-        raw, digest = client.fetch_capability(capability_url)
+    def fetch_capability(capability_url: str) -> str:
+        """Fetch a pulr.ai capability URL (https://pulr.ai/a/cap_...) and return its text content,
+        sha256-verified. Only http(s) URLs on the configured pulr host with a /a/cap_... path are
+        accepted; anything else is refused. Binary content is summarised, not returned."""
+        try:
+            raw, digest = client.fetch_capability(capability_url)
+        except (ValueError, PulrError) as e:
+            return f"error: {e}"
         try:
             return raw.decode()
         except UnicodeDecodeError:
@@ -39,6 +49,6 @@ def pulr_tools(client):
 
     return [
         StructuredTool.from_function(upload, name="pulr_upload"),
-        StructuredTool.from_function(fetch, name="pulr_fetch"),
+        StructuredTool.from_function(fetch_capability, name="pulr_fetch_capability"),
         StructuredTool.from_function(share, name="pulr_share"),
     ]

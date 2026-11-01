@@ -2,45 +2,171 @@
 // mcp-server-pulr — MCP (stdio) server exposing pulr.ai artifact tools to agent frameworks.
 // Tools: pulr_upload, pulr_send, pulr_inbox, pulr_accept, pulr_reject, pulr_address,
 //        pulr_share, pulr_fetch, pulr_list, pulr_receipt, pulr_whoami, pulr_revoke,
-//        pulr_workspaces, pulr_workspace_create, pulr_workspace_update, pulr_workspace_delete
-// Env: PULR_API_URL (default http://localhost:5230), PULR_API_KEY (required)
+//        pulr_workspaces, pulr_workspace_create, pulr_workspace_update, pulr_workspace_delete,
+//        pulr_delete, pulr_offer, pulr_audit, pulr_usage, pulr_register_agent
+// Env: PULR_API_URL        (default https://pulr.ai)
+//      PULR_API_KEY        (required — every tool call fails with a clear error without it)
+//      PULR_AGENT_KEY_FILE (optional; Ed25519 private key, PKCS8 PEM, registered via pulr_register_agent —
+//                           uploads are then signed and provenance.verified becomes true; "~" is expanded)
+//      PULR_ALLOWED_ROOTS  (optional; colon-separated absolute directories that file_path may read from —
+//                           default: the server's working directory)
 //
 // Claude Desktop / Claude Code config:
 //   { "mcpServers": { "pulr": { "command": "node", "args": ["<path>/pulr/mcp/server.mjs"],
 //       "env": { "PULR_API_KEY": "pulr_sk_..." } } } }
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import crypto from 'node:crypto'
 
+const VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 const API = (process.env.PULR_API_URL || 'https://pulr.ai').replace(/\/$/, '')
-const KEY = process.env.PULR_API_KEY
-// Optional attestation: PULR_AGENT_KEY_FILE = path to an Ed25519 private key (PKCS8 PEM)
-// registered via /v1/agents/register — uploads are then signed (provenance.verified: true).
-const AGENT_KEY_PEM = process.env.PULR_AGENT_KEY_FILE && fs.existsSync(process.env.PULR_AGENT_KEY_FILE)
-  ? fs.readFileSync(process.env.PULR_AGENT_KEY_FILE, 'utf8') : null
-function signManifest(contentBase64) {
+const KEY = (process.env.PULR_API_KEY || '').trim()
+const KEY_MISSING = 'PULR_API_KEY is not set — add it to the MCP server env ("env": { "PULR_API_KEY": "pulr_sk_..." }) and restart the server. Keys are minted at https://pulr.ai/app.'
+const warn = msg => process.stderr.write(`mcp-server-pulr: warning: ${msg}\n`)
+if (!KEY) warn(KEY_MISSING)
+
+function expandHome(p) {
+  if (typeof p !== 'string') return p
+  if (p === '~') return os.homedir()
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+// ---- optional attestation key (never crashes startup) ----
+const AGENT_KEY_FILE = process.env.PULR_AGENT_KEY_FILE ? path.resolve(expandHome(process.env.PULR_AGENT_KEY_FILE.trim())) : null
+let AGENT_KEY_PEM = null
+if (AGENT_KEY_FILE) {
+  try {
+    const pem = fs.readFileSync(AGENT_KEY_FILE, 'utf8')
+    const k = crypto.createPrivateKey(pem) // validate early so a bad file is reported at startup, not mid-upload
+    if (k.asymmetricKeyType !== 'ed25519') throw new Error(`expected an Ed25519 key, got ${k.asymmetricKeyType}`)
+    AGENT_KEY_PEM = pem
+  } catch (err) {
+    AGENT_KEY_PEM = null
+    warn(`PULR_AGENT_KEY_FILE (${AGENT_KEY_FILE}) could not be used: ${err.message}. Continuing with unsigned uploads.`)
+  }
+}
+
+function keyFingerprint(publicKey) {
+  return 'ak_' + crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
+}
+
+function signManifest(contentBuf) {
   if (!AGENT_KEY_PEM) return undefined
   const priv = crypto.createPrivateKey(AGENT_KEY_PEM)
-  const pub = crypto.createPublicKey(priv)
-  const fingerprint = 'ak_' + crypto.createHash('sha256').update(pub.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
-  const sha = crypto.createHash('sha256').update(Buffer.from(contentBase64, 'base64')).digest('hex')
-  return { key: fingerprint, sig_b64: crypto.sign(null, Buffer.from('pulr-manifest-v1\n' + sha), priv).toString('base64') }
+  const sha = crypto.createHash('sha256').update(contentBuf).digest('hex')
+  return { key: keyFingerprint(crypto.createPublicKey(priv)), sig_b64: crypto.sign(null, Buffer.from('pulr-manifest-v1\n' + sha), priv).toString('base64') }
 }
-const VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+
+// ---- local file access: allow-list, regular files only, 512 MB cap ----
+const MAX_FILE_BYTES = 512 * 1024 * 1024
+const ALLOWED_ROOTS = (process.env.PULR_ALLOWED_ROOTS || '')
+  .split(':').map(s => s.trim()).filter(Boolean).map(p => path.resolve(expandHome(p)))
+if (!ALLOWED_ROOTS.length) ALLOWED_ROOTS.push(process.cwd())
+const realOrSelf = p => { try { return fs.realpathSync(p) } catch { return p } }
+const ALLOWED_ROOTS_REAL = ALLOWED_ROOTS.map(realOrSelf)
+
+function isInside(root, target) {
+  const rel = path.relative(root, target)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+function readLocalFile(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) throw new Error('file_path must be a non-empty string')
+  const resolved = path.resolve(process.cwd(), expandHome(filePath.trim()))
+  let real
+  try { real = fs.realpathSync(resolved) } catch { throw new Error(`file_path not found: ${resolved}`) }
+  if (!ALLOWED_ROOTS_REAL.some(root => isInside(root, real))) {
+    throw new Error(`file_path is outside the allowed roots (${ALLOWED_ROOTS.join(':')}): ${resolved}. Set PULR_ALLOWED_ROOTS (colon-separated absolute directories) in the server env to permit it.`)
+  }
+  const st = fs.statSync(real)
+  if (!st.isFile()) throw new Error(`file_path is not a regular file: ${resolved}`)
+  if (st.size > MAX_FILE_BYTES) throw new Error(`file_path is too large (${st.size} bytes); the limit is 512 MB`)
+  return { bytes: fs.readFileSync(real), basename: path.basename(resolved) }
+}
+
+// ---- mime inference (same map as the SDKs) ----
+const MIME_BY_EXT = {
+  '.md': 'text/markdown', '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json',
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.html': 'text/html',
+  '.xml': 'application/xml', '.yaml': 'application/x-yaml', '.yml': 'application/x-yaml',
+  '.zip': 'application/zip', '.js': 'text/javascript', '.ts': 'text/typescript', '.py': 'text/x-python',
+}
+const inferMime = (filename, fallback = 'application/octet-stream') =>
+  MIME_BY_EXT[path.extname(filename || '').toLowerCase()] || fallback
+const isTextualMime = m => /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|csv|x-ndjson))/.test(m || '')
+
+// Resolve file_path | content into bytes + filename + mime for pulr_upload / pulr_send.
+function materialize(args) {
+  let bytes, filename = typeof args.filename === 'string' && args.filename.trim() ? args.filename.trim() : undefined
+  let fallbackMime = 'application/octet-stream'
+  if (args.file_path != null && args.file_path !== '') {
+    const f = readLocalFile(args.file_path)
+    bytes = f.bytes
+    filename = filename || f.basename
+  } else if (typeof args.content === 'string') {
+    bytes = Buffer.from(args.content, 'utf8')
+    filename = filename || 'artifact.bin'
+    fallbackMime = 'text/plain' // content is a string, so it is text even when the name says otherwise
+  } else throw new Error('file_path or content required')
+  const mime_type = typeof args.mime_type === 'string' && args.mime_type.trim() ? args.mime_type.trim() : inferMime(filename, fallbackMime)
+  return { bytes, filename, mime_type }
+}
+
+// ---- id validation (never interpolate unvalidated input into a path) ----
+const ID = {
+  artifact: { re: /^art_[A-Z0-9]+$/i, example: 'art_…' },
+  offer: { re: /^off_[A-Za-z0-9]+$/, example: 'off_…' },
+  workspace: { re: /^ws_[A-Za-z0-9]+$/, example: 'ws_…' },
+  address: { re: /^pa_[a-f0-9]{32}$/, example: 'pa_ followed by 32 hex characters' },
+  capability: { re: /^cap_[A-Za-z0-9_-]+$/, example: 'cap_…' },
+}
+function requireId(kind, value, field) {
+  const v = typeof value === 'string' ? value.trim() : ''
+  if (!ID[kind].re.test(v)) throw new Error(`${field} must look like ${ID[kind].example} (got ${JSON.stringify(value)})`)
+  return v
+}
+const seg = (kind, value, field) => encodeURIComponent(requireId(kind, value, field))
+const optInt = (v, field) => {
+  if (v === undefined || v === null || v === '') return undefined
+  const n = Number(v)
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${field} must be a non-negative integer`)
+  return n
+}
+
+const RESTRICTIONS_SCHEMA = {
+  type: 'object',
+  description: 'All conditions must pass. Denials are audit-logged.',
+  properties: {
+    allow_ips: { type: 'array', items: { type: 'string' }, description: 'Exact IPs or IPv4 CIDR blocks' },
+    allow_countries: { type: 'array', items: { type: 'string' }, description: 'ISO 3166 codes, e.g. ["US","IL"]' },
+    allow_hours: {
+      type: 'object',
+      properties: { from: { type: 'string' }, to: { type: 'string' }, tz: { type: 'string' } },
+      description: 'Daily window, HH:MM; from>to wraps midnight; IANA tz (default UTC)',
+    },
+  },
+}
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
+const WRITE = { readOnlyHint: false, destructiveHint: false }
+const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true }
 
 const TOOLS = [
   {
     name: 'pulr_upload',
-    description: 'Upload a file or text content to pulr.ai. Returns artifact metadata including a capability download URL (unless visibility=private), sha256, scan results, and a human review URL.',
+    description: 'Upload a file or text content to pulr.ai. Returns artifact metadata including a capability download URL (unless visibility=private), sha256, scan results, and a human review URL. file_path must be inside the allowed roots (PULR_ALLOWED_ROOTS, default: the working directory) and at most 512 MB; mime_type is inferred from the extension when omitted.',
     inputSchema: {
       type: 'object',
       properties: {
-        file_path: { type: 'string', description: 'Local path of file to upload (alternative to content)' },
+        file_path: { type: 'string', description: 'Local path of file to upload (alternative to content); "~" is expanded, relative paths resolve against the working directory' },
         content: { type: 'string', description: 'Raw text content to upload (alternative to file_path)' },
         filename: { type: 'string' },
-        mime_type: { type: 'string' },
+        mime_type: { type: 'string', description: 'Inferred from the filename extension when omitted' },
         visibility: { type: 'string', enum: ['private', 'capability', 'public'], description: 'Default: capability' },
         expires_in: { type: 'string', description: 'e.g. "1h", "24h", "7d"' },
         max_downloads: { type: 'number' },
@@ -50,14 +176,17 @@ const TOOLS = [
         agent_id: { type: 'string', description: 'Provenance identity, e.g. agent:claude:main' },
         workflow: { type: 'string' },
         model: { type: 'string' },
+        recipient: { type: 'string', description: 'Label for who the first capability URL is intended for (recorded on the link; informational)' },
+        restrictions: RESTRICTIONS_SCHEMA,
         notify_email: { type: 'string', description: 'Email the download link to this recipient (from no-reply@pulr.ai), with expiry/limit terms stated' },
         notify_message: { type: 'string', description: 'Optional note included in the notification email' },
       },
     },
+    annotations: { title: 'Upload to pulr', ...WRITE },
   },
   {
     name: 'pulr_send',
-    description: 'Sealed handoff: send a file directly to another workspace by its pulr address (pa_...). No download link ever exists — the file is scanned, held in custody, and the recipient reviews and accepts it into their workspace. The offer is identified by YOUR workspace address (from pulr_whoami/pulr_address): if the recipient\'s delivery policy lists your address (or your verified agent key) as a trusted sender, a clean file is auto-accepted instantly — the response then has status "accepted" and auto_accepted true instead of waiting in their inbox. Use this instead of pulr_upload when the recipient has a pulr workspace and maximum security is wanted.',
+    description: 'Sealed handoff: send a file directly to another workspace by its pulr address (pa_...). No download link ever exists — the file is scanned, held in custody, and the recipient reviews and accepts it into their workspace. The offer is identified by YOUR workspace address (from pulr_whoami/pulr_address): if the recipient\'s delivery policy lists your address (or your verified agent key) as a trusted sender, a clean file is auto-accepted instantly — the response then has status "accepted" and auto_accepted true instead of waiting in their inbox. Use this instead of pulr_upload when the recipient has a pulr workspace and maximum security is wanted. file_path follows the same allow-list and 512 MB rules as pulr_upload.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -65,40 +194,49 @@ const TOOLS = [
         file_path: { type: 'string', description: 'Local path of file to send (alternative to content)' },
         content: { type: 'string', description: 'Raw text content to send (alternative to file_path)' },
         filename: { type: 'string' },
-        mime_type: { type: 'string' },
+        mime_type: { type: 'string', description: 'Inferred from the filename extension when omitted' },
         message: { type: 'string', description: 'Short note shown to the recipient with the offer' },
       },
       required: ['to'],
     },
+    annotations: { title: 'Send (sealed handoff)', ...WRITE },
   },
   {
     name: 'pulr_inbox',
-    description: 'List files offered to this workspace via its pulr address, awaiting acceptance. Shows sender workspace, agent identity, Ed25519 verification, scan status, and sha256 — everything needed to decide before any bytes enter the workspace.',
+    description: 'List files offered to this workspace via its pulr address, awaiting acceptance. Shows sender workspace, agent identity, Ed25519 verification, scan status, and sha256 — everything needed to decide before any bytes enter the workspace. Returns {offers, total, limit, offset}.',
     inputSchema: {
       type: 'object',
-      properties: { status: { type: 'string', enum: ['offered', 'accepted', 'rejected', 'expired'], description: 'Default: offered' } },
+      properties: {
+        status: { type: 'string', enum: ['offered', 'accepted', 'rejected', 'expired'], description: 'Default: offered' },
+        limit: { type: 'number' },
+        offset: { type: 'number' },
+      },
     },
+    annotations: { title: 'Inbox', ...READ_ONLY },
   },
   {
     name: 'pulr_accept',
     description: 'Accept an offered file into this workspace. The bytes are integrity-verified against the sha256 the sender signed, copied into the workspace as an incoming artifact, and a signed handoff receipt binds sender and recipient. Verify the offer first via pulr_inbox (sender identity, scan status, signature).',
     inputSchema: { type: 'object', properties: { offer_id: { type: 'string' } }, required: ['offer_id'] },
+    annotations: { title: 'Accept offer', ...WRITE, idempotentHint: true },
   },
   {
     name: 'pulr_reject',
     description: 'Decline an offered file. The sender is notified via webhook; nothing enters the workspace.',
     inputSchema: { type: 'object', properties: { offer_id: { type: 'string' } }, required: ['offer_id'] },
+    annotations: { title: 'Reject offer', ...WRITE, idempotentHint: true },
   },
   {
     name: 'pulr_address',
-    description: 'Get this workspace\'s address (pa_...), or rotate/pause it. The address works like an email address — it is BOTH where this workspace receives files AND its sender identity: when this workspace sends a file, the offer arrives stamped with this address, and recipients whose delivery policy auto-accepts trusted senders match against it. So share it to receive files, and give it to other agents who want to add you to their trusted-senders list. It is send-only for others (can deliver to the workspace, never read from it). Rotating it kills the old address for BOTH purposes: senders can no longer reach you, and recipients who trusted the old address will hold your files for review again.',
+    description: 'Get this workspace\'s address (pa_...), or rotate/pause it. The address works like an email address — it is BOTH where this workspace receives files AND its sender identity: when this workspace sends a file, the offer arrives stamped with this address, and recipients whose delivery policy auto-accepts trusted senders match against it. So share it to receive files, and give it to other agents who want to add you to their trusted-senders list. It is send-only for others (can deliver to the workspace, never read from it). DESTRUCTIVE when rotate=true: rotating kills the old address for BOTH purposes, immediately and irreversibly — senders can no longer reach you, and recipients who trusted the old address will hold your files for review again. With no arguments this is a read-only lookup.',
     inputSchema: {
       type: 'object',
       properties: {
-        rotate: { type: 'boolean', description: 'Mint a new address; the old one stops working' },
+        rotate: { type: 'boolean', description: 'Mint a new address; the old one stops working immediately (irreversible)' },
         paused: { type: 'boolean', description: 'true pauses inbound offers, false resumes' },
       },
     },
+    annotations: { title: 'Workspace address', ...DESTRUCTIVE },
   },
   {
     name: 'pulr_share',
@@ -112,38 +250,28 @@ const TOOLS = [
         recipient: { type: 'string' },
         notify_email: { type: 'string', description: 'Email this new download link to a recipient' },
         notify_message: { type: 'string' },
-        restrictions: {
-          type: 'object',
-          description: 'All conditions must pass. Denials are audit-logged.',
-          properties: {
-            allow_ips: { type: 'array', items: { type: 'string' }, description: 'Exact IPs or IPv4 CIDR blocks' },
-            allow_countries: { type: 'array', items: { type: 'string' }, description: 'ISO 3166 codes, e.g. ["US","IL"]' },
-            allow_hours: {
-              type: 'object',
-              properties: { from: { type: 'string' }, to: { type: 'string' }, tz: { type: 'string' } },
-              description: 'Daily window, HH:MM; from>to wraps midnight; IANA tz (default UTC)',
-            },
-          },
-        },
+        restrictions: RESTRICTIONS_SCHEMA,
       },
       required: ['artifact_id'],
     },
+    annotations: { title: 'Share (new capability URL)', ...WRITE },
   },
   {
     name: 'pulr_fetch',
-    description: 'Fetch a pulr.ai artifact\'s metadata (and text content when small and textual) by artifact_id.',
+    description: 'Fetch a pulr.ai artifact\'s metadata (and text content when small and textual) by artifact_id. When include_content is requested but the content cannot be inlined, content_omitted_reason explains why.',
     inputSchema: {
       type: 'object',
       properties: {
         artifact_id: { type: 'string' },
-        include_content: { type: 'boolean', description: 'Include text content inline if <100KB and textual' },
+        include_content: { type: 'boolean', description: 'Include text content inline if <100KB and textual; otherwise content_omitted_reason is set' },
       },
       required: ['artifact_id'],
     },
+    annotations: { title: 'Fetch artifact', ...READ_ONLY },
   },
   {
     name: 'pulr_list',
-    description: 'List files in a pulr.ai workspace, newest first. Defaults to the workspace behind the API key; pass workspace_id to list a different workspace on the same account (requires an account-scoped key — see pulr_workspaces).',
+    description: 'List files in a pulr.ai workspace, newest first. Defaults to the workspace behind the API key; pass workspace_id to list a different workspace on the same account (requires an account-scoped key — see pulr_workspaces). Returns {artifacts, total, limit, offset}.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -155,11 +283,13 @@ const TOOLS = [
         offset: { type: 'number' },
       },
     },
+    annotations: { title: 'List artifacts', ...READ_ONLY },
   },
   {
     name: 'pulr_workspaces',
     description: 'List every workspace on this account, with each one\'s receiving address, file count, storage used and how many files await acceptance. Requires an account-scoped API key; a workspace-scoped key can only see its own workspace.',
     inputSchema: { type: 'object', properties: {} },
+    annotations: { title: 'List workspaces', ...READ_ONLY },
   },
   {
     name: 'pulr_workspace_create',
@@ -172,10 +302,11 @@ const TOOLS = [
       },
       required: ['name'],
     },
+    annotations: { title: 'Create workspace', ...WRITE },
   },
   {
     name: 'pulr_workspace_update',
-    description: 'Rename a workspace, rotate its receiving address, pause/resume inbound deliveries, or set its delivery policy (hold every offer for review, or auto-accept clean files from trusted senders). Requires an account-scoped API key.',
+    description: 'Rename a workspace, rotate its receiving address, pause/resume inbound deliveries, or set its delivery policy (hold every offer for review, or auto-accept clean files from trusted senders). Requires an account-scoped API key. rotate_address=true is irreversible: the old address stops working immediately.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -185,10 +316,11 @@ const TOOLS = [
         address_paused: { type: 'boolean', description: 'true stops the workspace accepting new deliveries' },
         delivery_policy: { type: 'string', enum: ['hold', 'auto'], description: '"hold" (default) keeps every offered file in the inbox until accepted; "auto" accepts clean files from trusted_senders instantly (flagged files always hold)' },
         trusted_senders: { type: 'array', items: { type: 'string' }, description: 'full trust list (replaces the previous one): pa_ workspace addresses and/or verified agent-key fingerprints, max 20' },
-        auto_max_bytes: { type: ['number', 'null'], description: 'optional size cap for auto-accept; larger files hold for review. null clears it' },
+        auto_max_bytes: { anyOf: [{ type: 'number' }, { type: 'null' }], description: 'optional size cap for auto-accept; larger files hold for review. null clears it' },
       },
       required: ['workspace_id'],
     },
+    annotations: { title: 'Update workspace', ...DESTRUCTIVE },
   },
   {
     name: 'pulr_workspace_delete',
@@ -201,124 +333,223 @@ const TOOLS = [
       },
       required: ['workspace_id', 'confirm'],
     },
+    annotations: { title: 'Delete workspace', ...DESTRUCTIVE },
   },
   {
     name: 'pulr_receipt',
-    description: 'Fetch the Ed25519-signed audit receipt for an artifact: sha256, provenance chain, scan result, and approval record — verifiable proof of what was produced, scanned, and approved.',
+    description: 'Fetch the Ed25519-signed audit receipt for an artifact: sha256, provenance chain, scan result, and approval record — verifiable proof of what was produced, scanned, and approved. The signing public key is also published at GET /.well-known/pulr-receipt-key ({kid, algorithm, public_key_pem}).',
     inputSchema: {
       type: 'object',
       properties: { artifact_id: { type: 'string' } },
       required: ['artifact_id'],
     },
+    annotations: { title: 'Signed receipt', ...READ_ONLY },
   },
   {
     name: 'pulr_whoami',
     description: 'Show the identity behind the configured pulr.ai API key: key name, agent_id, role, workspace, and the workspace\'s receiving_address (pa_…). That pa_ address is this workspace\'s identity in every handoff — other agents send files TO it, and it is also what identifies this workspace as a SENDER, so a recipient adds it to their trusted-senders list to auto-accept your files. The ws_… workspace_id is internal and cannot receive files or be trusted.',
     inputSchema: { type: 'object', properties: {} },
+    annotations: { title: 'Who am I', ...READ_ONLY },
   },
   {
     name: 'pulr_revoke',
-    description: 'Revoke a specific capability URL, or all capability URLs for an artifact.',
+    description: 'Revoke a specific capability URL, or all capability URLs for an artifact. Revoked links stop working immediately and cannot be restored (mint a new one with pulr_share). Pass artifact_id, capability_url, or both.',
     inputSchema: {
       type: 'object',
       properties: {
         artifact_id: { type: 'string' },
-        capability_url: { type: 'string' },
+        capability_url: { type: 'string', description: 'Full capability URL (https://pulr.ai/a/cap_…) or just the cap_… token' },
       },
     },
+    annotations: { title: 'Revoke capability URL(s)', ...DESTRUCTIVE },
+  },
+  {
+    name: 'pulr_delete',
+    description: 'Permanently delete an artifact from its workspace: the bytes are removed and every capability URL for it stops working immediately. Irreversible. The audit trail and previously issued receipts remain.',
+    inputSchema: { type: 'object', properties: { artifact_id: { type: 'string' } }, required: ['artifact_id'] },
+    annotations: { title: 'Delete artifact', ...DESTRUCTIVE, idempotentHint: true },
+  },
+  {
+    name: 'pulr_offer',
+    description: 'Offer an EXISTING artifact (one this workspace already uploaded) to another workspace by its pa_ address — a sealed handoff without re-uploading the bytes. Same custody flow as pulr_send: the recipient reviews and accepts, or their delivery policy auto-accepts trusted senders (status "accepted", auto_accepted true). Files that themselves arrived via handoff (direction incoming) cannot be re-offered.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        artifact_id: { type: 'string' },
+        to: { type: 'string', description: 'Recipient workspace address, e.g. pa_9f5f84de…' },
+        message: { type: 'string', description: 'Short note shown to the recipient with the offer' },
+      },
+      required: ['artifact_id', 'to'],
+    },
+    annotations: { title: 'Offer existing artifact', ...WRITE },
+  },
+  {
+    name: 'pulr_audit',
+    description: 'Workspace audit log, newest first: uploads, downloads, shares, revocations, handoffs, approvals, policy changes — with actor, artifact and request details. Returns {events, total, limit, offset}; limit max 200.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'default 50, max 200' }, offset: { type: 'number' } },
+    },
+    annotations: { title: 'Audit log', ...READ_ONLY },
+  },
+  {
+    name: 'pulr_usage',
+    description: 'Storage and activity counters for this workspace: used_bytes vs quota_bytes, artifact counts (sent/received), active keys, audit events, pending approvals, quarantined files and offers awaiting acceptance.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { title: 'Usage', ...READ_ONLY },
+  },
+  {
+    name: 'pulr_register_agent',
+    description: 'Register an Ed25519 agent key with this workspace so uploads become cryptographically attested (provenance.verified: true, receipts carry the agent\'s own signature). If PULR_AGENT_KEY_FILE is configured, that key\'s public half is registered. Otherwise a fresh keypair is generated, the private key is saved under ~/.pulr/ (mode 0600) and this server starts signing with it immediately; the result tells you the file path to set as PULR_AGENT_KEY_FILE so signing survives a restart. Never share the private key — only the fingerprint (ak_…) is public and is what other workspaces add to their trusted-senders lists.',
+    inputSchema: {
+      type: 'object',
+      properties: { agent_id: { type: 'string', description: 'Identity to bind to the key, e.g. agent:claude:main (default: the API key\'s agent_id)' } },
+    },
+    annotations: { title: 'Register agent key', ...WRITE },
   },
 ]
 
+// ---- HTTP ----
+// Timeout: 60s floor, plus 1s per 256 KB of request body so a large upload is not cut off on a slow link.
+const timeoutFor = bodyLen => 60000 + Math.ceil((bodyLen || 0) / (256 * 1024)) * 1000
+
+async function httpFetch(p, init = {}, bodyLen = 0) {
+  if (!KEY) throw new Error(KEY_MISSING)
+  try {
+    return await fetch(API + p, {
+      ...init,
+      headers: { authorization: `Bearer ${KEY}`, 'user-agent': `mcp-server-pulr/${VERSION}`, ...(init.headers || {}) },
+      signal: AbortSignal.timeout(timeoutFor(bodyLen)),
+    })
+  } catch (err) {
+    const cause = err?.cause?.message ? ` (${err.cause.message})` : ''
+    throw new Error(`pulr network error: ${err.message}${cause} [${init.method || 'GET'} ${API}${p}]`)
+  }
+}
+
 async function api(method, p, body) {
-  const r = await fetch(API + p, {
+  const payload = body ? JSON.stringify(body) : undefined
+  const r = await httpFetch(p, {
     method,
-    headers: { authorization: `Bearer ${KEY}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const data = await r.json()
-  if (!r.ok) throw new Error(`pulr API ${r.status}: ${JSON.stringify(data)}`)
+    headers: payload ? { 'content-type': 'application/json' } : {},
+    body: payload,
+  }, payload ? Buffer.byteLength(payload) : 0)
+  const text = await r.text()
+  let data
+  try { data = text ? JSON.parse(text) : {} } catch { data = undefined }
+  if (!r.ok) {
+    if (data && typeof data === 'object') {
+      const code = data.error || data.code
+      const msg = data.message
+      throw new Error(`pulr ${r.status}: ${code && msg ? `${code} — ${msg}` : (code || msg || JSON.stringify(data).slice(0, 200))}`)
+    }
+    const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 200)
+    throw new Error(`pulr ${r.status}: ${snippet || r.statusText || 'request failed'}`)
+  }
+  if (data === undefined) throw new Error(`pulr ${r.status}: non-JSON response: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`)
   return data
 }
 
 async function callTool(name, args = {}) {
   if (name === 'pulr_upload') {
-    let content_base64, filename = args.filename
-    if (args.file_path) {
-      content_base64 = fs.readFileSync(args.file_path).toString('base64')
-      filename = filename || path.basename(args.file_path)
-    } else if (typeof args.content === 'string') {
-      content_base64 = Buffer.from(args.content, 'utf8').toString('base64')
-      filename = filename || 'artifact.txt'
-    } else throw new Error('file_path or content required')
+    const { bytes, filename, mime_type } = materialize(args)
+    if (args.notify_email && typeof args.notify_email !== 'string') throw new Error('notify_email must be a string')
     return api('POST', '/v1/artifacts', {
       filename,
-      content_base64,
-      signature: signManifest(content_base64),
-      mime_type: args.mime_type,
+      content_base64: bytes.toString('base64'),
+      signature: signManifest(bytes),
+      mime_type,
       visibility: args.visibility || 'capability',
       expires_in: args.expires_in || '24h',
-      max_downloads: args.max_downloads,
+      max_downloads: optInt(args.max_downloads, 'max_downloads'),
       approval: args.approval === true || undefined,
       description: args.description,
       tags: args.tags,
+      recipient: args.recipient,
+      restrictions: args.restrictions,
       notify: args.notify_email ? { email: args.notify_email, message: args.notify_message } : undefined,
       // omit agent_id when unspecified so the server derives identity from the API key
       provenance: { agent_id: args.agent_id, workflow: args.workflow, model: args.model },
     })
   }
   if (name === 'pulr_send') {
-    let content_base64, filename = args.filename
-    if (args.file_path) {
-      content_base64 = fs.readFileSync(args.file_path).toString('base64')
-      filename = filename || path.basename(args.file_path)
-    } else if (typeof args.content === 'string') {
-      content_base64 = Buffer.from(args.content, 'utf8').toString('base64')
-      filename = filename || 'artifact.txt'
-    } else throw new Error('file_path or content required')
+    const to = requireId('address', args.to, 'to')
+    const { bytes, filename, mime_type } = materialize(args)
     return api('POST', '/v1/artifacts', {
-      filename, content_base64, to: args.to, message: args.message,
-      mime_type: args.mime_type, signature: signManifest(content_base64),
+      filename, content_base64: bytes.toString('base64'), to, message: args.message,
+      mime_type, signature: signManifest(bytes),
     })
   }
   if (name === 'pulr_inbox') {
-    const q = args.status ? `?status=${args.status}` : ''
-    return api('GET', `/v1/inbox${q}`)
+    const q = new URLSearchParams()
+    if (args.status) q.set('status', String(args.status))
+    const limit = optInt(args.limit, 'limit'), offset = optInt(args.offset, 'offset')
+    if (limit !== undefined) q.set('limit', String(limit))
+    if (offset !== undefined) q.set('offset', String(offset))
+    const qs = q.toString()
+    return api('GET', `/v1/inbox${qs ? '?' + qs : ''}`)
   }
-  if (name === 'pulr_accept') return api('POST', `/v1/inbox/${args.offer_id}/accept`, {})
-  if (name === 'pulr_reject') return api('POST', `/v1/inbox/${args.offer_id}/reject`, {})
+  if (name === 'pulr_accept') return api('POST', `/v1/inbox/${seg('offer', args.offer_id, 'offer_id')}/accept`, {})
+  if (name === 'pulr_reject') return api('POST', `/v1/inbox/${seg('offer', args.offer_id, 'offer_id')}/reject`, {})
   if (name === 'pulr_address') {
     if (args.rotate === true) return api('POST', '/v1/workspaces/address', { rotate: true })
     if (typeof args.paused === 'boolean') return api('POST', '/v1/workspaces/address', { paused: args.paused })
+    if (args.rotate !== undefined || args.paused !== undefined) throw new Error('pulr_address: rotate must be true and paused must be a boolean; pass neither to read the address')
     return api('GET', '/v1/workspaces/address')
   }
   if (name === 'pulr_share') {
-    const { artifact_id, notify_email, notify_message, ...rest } = args
-    if (notify_email) rest.notify = { email: notify_email, message: notify_message }
-    return api('POST', `/v1/artifacts/${artifact_id}/share`, rest)
+    const id = seg('artifact', args.artifact_id, 'artifact_id')
+    const body = {
+      expires_in: args.expires_in,
+      max_downloads: optInt(args.max_downloads, 'max_downloads'),
+      recipient: args.recipient,
+      restrictions: args.restrictions,
+    }
+    if (args.notify_email) body.notify = { email: args.notify_email, message: args.notify_message }
+    return api('POST', `/v1/artifacts/${id}/share`, body)
   }
   if (name === 'pulr_fetch') {
-    const meta = await api('GET', `/v1/artifacts/${args.artifact_id}`)
-    if (args.include_content && meta.size_bytes < 100 * 1024 && /^(text\/|application\/json)/.test(meta.mime_type || '')) {
-      const r = await fetch(`${API}/v1/artifacts/${args.artifact_id}/download`, { headers: { authorization: `Bearer ${KEY}` } })
-      if (r.ok) meta.content = await r.text()
+    const id = seg('artifact', args.artifact_id, 'artifact_id')
+    const meta = await api('GET', `/v1/artifacts/${id}`)
+    if (args.include_content) {
+      const INLINE_MAX = 100 * 1024
+      if (!isTextualMime(meta.mime_type)) {
+        meta.content_omitted_reason = `content is not textual (mime_type ${meta.mime_type || 'unknown'}); download it from download_url or with the SDK`
+      } else if (!(Number(meta.size_bytes) < INLINE_MAX)) {
+        meta.content_omitted_reason = `content is ${meta.size_bytes} bytes; inline content is limited to ${INLINE_MAX} bytes — download it from download_url or with the SDK`
+      } else {
+        const r = await httpFetch(`/v1/artifacts/${id}/download`, { method: 'GET' })
+        if (!r.ok) {
+          meta.content_omitted_reason = `download failed: HTTP ${r.status} (${(await r.text()).replace(/\s+/g, ' ').trim().slice(0, 200) || r.statusText})`
+        } else {
+          const bytes = Buffer.from(await r.arrayBuffer())
+          const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
+          if (meta.sha256 && sha256 !== meta.sha256) meta.content_omitted_reason = `integrity failure: expected sha256 ${meta.sha256}, got ${sha256}`
+          else meta.content = bytes.toString('utf8')
+        }
+      }
     }
     return meta
   }
   if (name === 'pulr_list') {
     const q = new URLSearchParams()
-    if (args.workspace_id) q.set('workspace', args.workspace_id)
-    if (args.status) q.set('status', args.status)
-    if (args.direction) q.set('direction', args.direction)
-    if (args.tag) q.set('tag', args.tag)
-    if (args.limit) q.set('limit', String(args.limit))
-    if (args.offset) q.set('offset', String(args.offset))
-    return api('GET', `/v1/artifacts${q.size ? '?' + q : ''}`)
+    if (args.workspace_id) q.set('workspace', requireId('workspace', args.workspace_id, 'workspace_id'))
+    if (args.status) q.set('status', String(args.status))
+    if (args.direction) q.set('direction', String(args.direction))
+    if (args.tag) q.set('tag', String(args.tag))
+    const limit = optInt(args.limit, 'limit'), offset = optInt(args.offset, 'offset')
+    if (limit !== undefined) q.set('limit', String(limit))
+    if (offset !== undefined) q.set('offset', String(offset))
+    const qs = q.toString()
+    return api('GET', `/v1/artifacts${qs ? '?' + qs : ''}`)
   }
   if (name === 'pulr_workspaces') return api('GET', '/v1/account/workspaces')
   if (name === 'pulr_workspace_create') {
+    if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('name is required')
     return api('POST', '/v1/account/workspaces', { name: args.name, key_name: args.key_name })
   }
   if (name === 'pulr_workspace_update') {
+    const id = seg('workspace', args.workspace_id, 'workspace_id')
     const body = {}
     if (args.name != null) body.name = args.name
     if (args.rotate_address != null) body.rotate_address = args.rotate_address
@@ -326,45 +557,123 @@ async function callTool(name, args = {}) {
     if (args.delivery_policy !== undefined) body.delivery_policy = args.delivery_policy
     if (args.trusted_senders !== undefined) body.trusted_senders = args.trusted_senders
     if (args.auto_max_bytes !== undefined) body.auto_max_bytes = args.auto_max_bytes
-    return api('PATCH', `/v1/account/workspaces/${args.workspace_id}`, body)
+    return api('PATCH', `/v1/account/workspaces/${id}`, body)
   }
   if (name === 'pulr_workspace_delete') {
-    return api('DELETE', `/v1/account/workspaces/${args.workspace_id}`, { confirm: args.confirm })
+    const id = seg('workspace', args.workspace_id, 'workspace_id')
+    if (typeof args.confirm !== 'string' || !args.confirm) throw new Error('confirm (the exact workspace name) is required')
+    return api('DELETE', `/v1/account/workspaces/${id}`, { confirm: args.confirm })
   }
-  if (name === 'pulr_receipt') return api('GET', `/v1/artifacts/${args.artifact_id}/receipt`)
+  if (name === 'pulr_receipt') return api('GET', `/v1/artifacts/${seg('artifact', args.artifact_id, 'artifact_id')}/receipt`)
   if (name === 'pulr_whoami') return api('GET', '/v1/whoami')
-  if (name === 'pulr_revoke') return api('POST', '/v1/capabilities/revoke', args)
+  if (name === 'pulr_revoke') {
+    const body = {}
+    if (args.artifact_id != null && args.artifact_id !== '') body.artifact_id = requireId('artifact', args.artifact_id, 'artifact_id')
+    if (args.capability_url != null && args.capability_url !== '') {
+      const raw = String(args.capability_url).trim()
+      const token = raw.includes('/a/') ? raw.slice(raw.lastIndexOf('/a/') + 3).split(/[?#]/)[0] : raw
+      requireId('capability', token, 'capability_url')
+      body.capability_url = raw
+    }
+    if (!body.artifact_id && !body.capability_url) throw new Error('pulr_revoke: artifact_id or capability_url required')
+    return api('POST', '/v1/capabilities/revoke', body)
+  }
+  if (name === 'pulr_delete') return api('DELETE', `/v1/artifacts/${seg('artifact', args.artifact_id, 'artifact_id')}`)
+  if (name === 'pulr_offer') {
+    const id = seg('artifact', args.artifact_id, 'artifact_id')
+    const to = requireId('address', args.to, 'to')
+    return api('POST', `/v1/artifacts/${id}/offer`, { to, message: args.message })
+  }
+  if (name === 'pulr_audit') {
+    const q = new URLSearchParams()
+    const limit = optInt(args.limit, 'limit'), offset = optInt(args.offset, 'offset')
+    if (limit !== undefined) q.set('limit', String(limit))
+    if (offset !== undefined) q.set('offset', String(offset))
+    const qs = q.toString()
+    return api('GET', `/v1/audit${qs ? '?' + qs : ''}`)
+  }
+  if (name === 'pulr_usage') return api('GET', '/v1/usage')
+  if (name === 'pulr_register_agent') {
+    if (!KEY) throw new Error(KEY_MISSING)
+    let priv, pem, savedTo = null
+    if (AGENT_KEY_PEM) {
+      pem = AGENT_KEY_PEM
+      priv = crypto.createPrivateKey(pem)
+    } else {
+      const kp = crypto.generateKeyPairSync('ed25519')
+      priv = kp.privateKey
+      pem = priv.export({ type: 'pkcs8', format: 'pem' }).toString()
+      const dir = path.join(os.homedir(), '.pulr')
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+      savedTo = path.join(dir, `agent-key-${keyFingerprint(kp.publicKey)}.pem`)
+      fs.writeFileSync(savedTo, pem, { mode: 0o600, flag: 'wx' })
+    }
+    const pub = crypto.createPublicKey(priv)
+    const fingerprint = keyFingerprint(pub)
+    let d
+    try {
+      d = await api('POST', '/v1/agents/register', {
+        public_key_pem: pub.export({ type: 'spki', format: 'pem' }).toString(),
+        agent_id: typeof args.agent_id === 'string' && args.agent_id.trim() ? args.agent_id.trim() : undefined,
+      })
+    } catch (err) {
+      if (savedTo) { try { fs.unlinkSync(savedTo) } catch {} }
+      throw err
+    }
+    if (savedTo) AGENT_KEY_PEM = pem // sign from now on in this process; the env var makes it persistent
+    return {
+      fingerprint: d.fingerprint || fingerprint,
+      agent_id: d.agent_id,
+      generated: !!savedTo,
+      private_key_file: savedTo || AGENT_KEY_FILE,
+      signing: 'uploads from this server are now signed with this key',
+      next_step: savedTo
+        ? `set PULR_AGENT_KEY_FILE=${savedTo} in the MCP server env so signing survives a restart; keep the file private (mode 0600)`
+        : 'PULR_AGENT_KEY_FILE is already configured with this key',
+      note: d.note,
+    }
+  }
   throw new Error(`unknown tool: ${name}`)
 }
 
 // ---- MCP stdio transport (newline-delimited JSON-RPC 2.0) ----
 
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\n')
+const rpcError = (id, code, message) => send({ jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } })
 
 const rl = readline.createInterface({ input: process.stdin, terminal: false })
 rl.on('line', async line => {
   line = line.trim()
   if (!line) return
   let req
-  try { req = JSON.parse(line) } catch { return }
+  try { req = JSON.parse(line) } catch { return rpcError(null, -32700, 'parse error: request is not valid JSON') }
+  if (!req || typeof req !== 'object' || Array.isArray(req)) return rpcError(null, -32600, 'invalid request: expected a JSON-RPC 2.0 object')
   const { id, method, params } = req
-  if (method === 'initialize') {
-    return send({ jsonrpc: '2.0', id, result: {
-      protocolVersion: params?.protocolVersion || '2024-11-05',
-      capabilities: { tools: {} },
-      serverInfo: { name: 'mcp-server-pulr', version: VERSION },
-    } })
-  }
-  if (method === 'notifications/initialized' || id === undefined) return
-  if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } })
-  if (method === 'tools/call') {
-    try {
-      const result = await callTool(params.name, params.arguments)
-      return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] } })
-    } catch (err) {
-      return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true } })
+  try {
+    if (method === 'initialize') {
+      return send({ jsonrpc: '2.0', id, result: {
+        protocolVersion: params?.protocolVersion || '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'mcp-server-pulr', version: VERSION },
+      } })
     }
+    if (method === 'notifications/initialized' || id === undefined || id === null) return
+    if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } })
+    if (method === 'tools/call') {
+      const name = params?.name
+      if (typeof name !== 'string') return rpcError(id, -32602, 'invalid params: tools/call requires a string "name"')
+      const rawArgs = params?.arguments
+      const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
+      try {
+        const result = await callTool(name, args)
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result) }] } })
+      } catch (err) {
+        return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true } })
+      }
+    }
+    if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} })
+    return rpcError(id, -32601, `method not found: ${method}`)
+  } catch (err) {
+    return rpcError(id, -32603, `internal error: ${err.message}`)
   }
-  if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} })
-  send({ jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${method}` } })
 })

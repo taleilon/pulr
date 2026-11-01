@@ -22,22 +22,25 @@ artifact = pulr.upload(
 )
 print(artifact["review_url"])
 
-# once approved — anyone with the link fetches, integrity-verified
-data, sha256 = pulr.fetch_capability(artifact["download_url"])
+# once approved — anyone with the link fetches, integrity-verified against the hash you expect
+data, sha256 = pulr.fetch_capability(artifact["download_url"], expected_sha256=artifact["sha256"])
 
-# Ed25519-signed proof of hash + provenance + scan + approval
+# Ed25519-signed proof of hash + provenance + scan + approval.
+# Pin the signing key from /.well-known/pulr-receipt-key instead of trusting the receipt's own copy:
 receipt = pulr.receipt(artifact["artifact_id"])
-assert verify_receipt(receipt)  # needs [verify] extra
+assert pulr.verify_receipt_with_server_key(receipt)  # needs [verify] extra; False on tampering, never raises
 ```
 
 LangChain agents:
 
 ```python
 from pulr.langchain_tool import pulr_tools
-tools = pulr_tools(PulrClient())  # pulr_upload / pulr_fetch / pulr_share StructuredTools
+tools = pulr_tools(PulrClient())  # pulr_upload / pulr_fetch_capability / pulr_share StructuredTools
 ```
 
-Full API: `upload`, `get`, `download`, `fetch_capability`, `share`, `list`, `revoke`, `receipt` / `verify_receipt`, `whoami`, `usage`, `audit`, `create_key`, `set_webhook`. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app).
+Full API: `upload`, `get`, `download`, `delete_artifact`, `fetch_capability`, `share`, `list`, `revoke`, `receipt` / `verify_receipt` / `fetch_receipt_key` / `verify_receipt_with_server_key`, `whoami`, `usage`, `audit` / `artifact_audit`, `create_key`, `set_webhook`, `register_agent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `set_address`, `rotate_address`) and workspaces (`workspaces`, `create_workspace`, `update_workspace`, `delete_workspace`). Errors are `PulrError` with `.status`, `.code`, `.body`. `fetch_capability` accepts only `http(s)` capability URLs on the client's own host unless `allow_any_host=True` (never `file://`), and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app).
+
+**0.5.0 change:** `inbox()`, `list()` and `workspaces()` return the server's page dict (`{"offers" | "artifacts" | "workspaces": [...], "total", "limit", "offset"}`) instead of a bare list; `set_address` needs an explicit boolean `paused` (use `rotate_address()` to rotate); the LangChain fetch tool is named `pulr_fetch_capability`.
 
 MIT © Tal Eilon
 
@@ -49,12 +52,12 @@ When the recipient has a pulr workspace, send straight to their address (`pa_...
 pulr.send("pa_...", file_path="deck.pdf", message="final version")
 
 # recipient side
-offers = pulr.inbox()                 # sender, agent id, Ed25519 status, scan, sha256
+offers = pulr.inbox()["offers"]       # sender, agent id, Ed25519 status, scan, sha256
 pulr.accept(offers[0]["offer_id"])    # integrity-verified copy enters the workspace
 # or: pulr.reject(offers[0]["offer_id"])
 
-pulr.address()                        # your own receiving address
-pulr.set_address(rotate=True)         # old address dies instantly
+pulr.address()                        # your own workspace address (receive + sender identity)
+pulr.rotate_address()                 # old address dies instantly
 ```
 
 No capability URL is ever created; both sides' receipts carry a `handoff` block.

@@ -88,7 +88,7 @@ codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
   "env": { "PULR_API_KEY": "pulr_sk_..." } } } }
 ```
 
-Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools: `pulr_upload`, `pulr_send` / `pulr_inbox` / `pulr_accept` (sealed handoff), `pulr_share`, `pulr_fetch`, `pulr_list`, `pulr_revoke`, `pulr_receipt`, `pulr_whoami`, plus workspace management.
+Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools (21): `pulr_upload`, `pulr_send` / `pulr_offer` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed handoff), `pulr_share`, `pulr_fetch`, `pulr_list`, `pulr_delete`, `pulr_revoke`, `pulr_receipt`, `pulr_audit`, `pulr_usage`, `pulr_whoami`, `pulr_register_agent`, plus workspace management. Set `PULR_ALLOWED_ROOTS` (colon-separated directories) if the agent should be able to upload files from outside its working directory.
 
 ## Delivery policy — hold or auto-accept
 

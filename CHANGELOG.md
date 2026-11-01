@@ -1,6 +1,21 @@
 # Changelog — mcp-server-pulr
 
-## 0.5.0 (2026-08-12, current)
+## 0.6.0 (2026-11-01, current)
+- **New tools**: `pulr_delete` (`DELETE /v1/artifacts/:id`), `pulr_offer` (sealed handoff of an *existing* artifact to a `pa_` address, no re-upload), `pulr_audit` (workspace audit log, paged), `pulr_usage`, and `pulr_register_agent` (registers the configured `PULR_AGENT_KEY_FILE`'s public key, or generates an Ed25519 keypair, saves the private key under `~/.pulr/` with mode 0600, registers it and reports the fingerprint + file path; the running server starts signing with it immediately). 21 tools in total; the original 16 are unchanged in name and behaviour.
+- **Hardened local file access** (`pulr_upload`, `pulr_send`): `file_path` expands `~`, resolves against the working directory, must be a regular file inside `PULR_ALLOWED_ROOTS` (colon-separated absolute directories; default = the working directory) and at most 512 MB — each violation is a clear tool error instead of a raw `ENOENT`/`EISDIR`.
+- **Configuration errors are explicit**: a missing/empty `PULR_API_KEY` warns once on stderr at startup and every tool call returns `PULR_API_KEY is not set …` instead of sending `Bearer undefined`; an unreadable, missing or non-Ed25519 `PULR_AGENT_KEY_FILE` (now `~`-expanded) warns on stderr and the server continues with unsigned uploads instead of crashing at startup.
+- **HTTP layer**: responses are read as text first, so non-JSON bodies (Cloudflare HTML 413/429/5xx pages) surface as `pulr <status>: <first 200 chars>`; JSON errors read `pulr <status>: <code> — <message>`; every request has a timeout (60 s, scaled up for large upload bodies); network failures include the underlying cause (`err.cause.message`) and the request that failed.
+- **Input validation**: artifact (`art_`), offer (`off_`), workspace (`ws_`), address (`pa_`) and capability (`cap_`) ids are checked against their formats before being placed in a URL, and path segments are URL-encoded. `pulr_revoke` requires at least one of `artifact_id`/`capability_url`.
+- **Mime inference**: `mime_type` is inferred from the filename extension when omitted (md, txt, csv, json, pdf, png, jpg, jpeg, gif, webp, svg, html, xml, yaml, yml, zip, js, ts, py; otherwise `application/octet-stream`, or `text/plain` for raw `content` strings). Same map as the SDKs.
+- `pulr_fetch`: when `include_content` cannot be honoured (non-textual mime, ≥100 KB, download error, sha256 mismatch) the result carries `content_omitted_reason` instead of silently omitting `content`; inlined content is sha256-checked against the artifact's recorded hash.
+- `pulr_upload` accepts `restrictions` (`allow_ips`, `allow_countries`, `allow_hours {from,to,tz}`) and `recipient`, alongside the existing `notify_email`/`notify_message`.
+- `pulr_inbox` accepts `limit`/`offset`; inbox, list and audit results keep the server's `total`/`limit`/`offset` fields.
+- **MCP tool annotations** on every tool: `readOnlyHint` on `pulr_whoami`, `pulr_list`, `pulr_inbox`, `pulr_receipt`, `pulr_fetch`, `pulr_workspaces`, `pulr_audit`, `pulr_usage`; `destructiveHint` on `pulr_workspace_delete`, `pulr_revoke`, `pulr_delete`, `pulr_workspace_update` (rotate_address) and `pulr_address` (rotate=true is documented as irreversible).
+- **Protocol hygiene**: invalid JSON on stdin answers with JSON-RPC error `-32700` (non-object requests with `-32600`, a non-string tool name with `-32602`); `null`/missing `arguments` are treated as `{}`; tool results are compact JSON (no indentation); unexpected handler exceptions answer `-32603` instead of killing the process.
+- Schema: `pulr_workspace_update.auto_max_bytes` uses `anyOf: [number, null]` instead of `type: ['number','null']`.
+- Default filename is `artifact.bin` (matches the JS/Python SDKs and the server); header comment fixed — the default `PULR_API_URL` is `https://pulr.ai`.
+
+## 0.5.0 (2026-08-12)
 - **Workspace management tools**: `pulr_workspaces`, `pulr_workspace_create`, `pulr_workspace_update`, `pulr_workspace_delete` — multiple workspaces per account, each with its own address, keys, quota, inbox and audit trail (requires an account-scoped API key).
 - `pulr_list` gained `workspace_id`, `direction` and `offset` for listing files per workspace.
 - **Delivery policy** on `pulr_workspace_update`: `delivery_policy` (`hold` | `auto`), `trusted_senders`, `auto_max_bytes` — auto-accept clean files from trusted senders; flagged, unlisted or oversized files always hold for review.

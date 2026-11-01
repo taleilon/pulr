@@ -1,39 +1,142 @@
 """pulr-sdk — official Python client for pulr.ai, secure file exchange for AI agents.
 
 Zero runtime dependencies (urllib). Optional extras:
-  pip install pulr-sdk[verify]     -> Ed25519 receipt verification (cryptography)
+  pip install pulr-sdk[verify]     -> Ed25519 receipt verification + agent key generation (cryptography)
   pip install pulr-sdk[langchain]  -> LangChain tools (see pulr.langchain_tool)
+
+Environment: PULR_API_KEY (api key), PULR_API_URL (base URL, default https://pulr.ai).
 """
 
 import base64
 import hashlib
 import json
 import os
+import re
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
-__version__ = "0.4.0"
-__all__ = ["PulrClient", "PulrError", "verify_receipt"]
+__version__ = "0.5.0"
+__all__ = ["PulrClient", "PulrError", "verify_receipt", "DEFAULT_BASE_URL"]
+
+DEFAULT_BASE_URL = "https://pulr.ai"
+
+# Same extension map as @pulr/sdk and mcp-server-pulr.
+_MIME_BY_EXT = {
+    ".md": "text/markdown", ".txt": "text/plain", ".csv": "text/csv", ".json": "application/json",
+    ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".html": "text/html",
+    ".xml": "application/xml", ".yaml": "application/x-yaml", ".yml": "application/x-yaml",
+    ".zip": "application/zip", ".js": "text/javascript", ".ts": "text/typescript", ".py": "text/x-python",
+}
+
+_ID_RE = {
+    "artifact": (re.compile(r"^art_[A-Za-z0-9]+$"), "art_..."),
+    "offer": (re.compile(r"^off_[A-Za-z0-9]+$"), "off_..."),
+    "workspace": (re.compile(r"^ws_[A-Za-z0-9]+$"), "ws_..."),
+    "address": (re.compile(r"^pa_[a-f0-9]{32}$"), "pa_ followed by 32 hex characters"),
+}
+_CAP_PATH_RE = re.compile(r"^/a/cap_[A-Za-z0-9_-]+$")
+
+
+def _require_id(kind, value, name):
+    v = value.strip() if isinstance(value, str) else ""
+    pattern, example = _ID_RE[kind]
+    if not pattern.match(v):
+        raise ValueError(f"{name} must look like {example} (got {value!r})")
+    return v
+
+
+def _seg(kind, value, name):
+    """Validated, URL-encoded path segment."""
+    return quote(_require_id(kind, value, name), safe="")
+
+
+def _infer_mime(filename, fallback="application/octet-stream"):
+    _, ext = os.path.splitext(filename or "")
+    return _MIME_BY_EXT.get(ext.lower(), fallback)
+
+
+def _pem_to_der(pem):
+    if isinstance(pem, bytes):
+        pem = pem.decode("ascii", "replace")
+    body = "".join(line.strip() for line in pem.strip().splitlines()
+                   if line.strip() and not line.strip().startswith("-----"))
+    return base64.b64decode(body)
+
+
+def _key_fingerprint(public_key_pem):
+    """ak_ + first 16 hex chars of sha256(SPKI DER) — the same fingerprint the server computes."""
+    return "ak_" + hashlib.sha256(_pem_to_der(public_key_pem)).hexdigest()[:16]
+
+
+def _http_only_opener():
+    """An opener that speaks only http(s): no file://, ftp:// or data: handlers, even after a redirect."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+                    urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPRedirectHandler(),
+                    urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(handler)
+    if hasattr(urllib.request, "HTTPSHandler"):
+        opener.add_handler(urllib.request.HTTPSHandler())
+    return opener
 
 
 class PulrError(Exception):
-    def __init__(self, status, code, message):
-        super().__init__(f"pulr {status}: {message or code}")
+    """Raised for non-2xx responses and client-side integrity failures.
+
+    .status   HTTP status (0 for client-side failures such as an integrity mismatch)
+    .code     the server's error code when the body was JSON, else None
+    .message  the server's human message (or the body text snippet)
+    .body     the parsed JSON body (dict) or the raw response text
+    str(e)    "pulr <status>: <error code or text>"
+    """
+
+    def __init__(self, status, code=None, message=None, body=None):
+        if code and message:
+            detail = f"{code} — {message}"
+        else:
+            detail = code or message or "request failed"
+        super().__init__(f"pulr {status}: {detail}")
         self.status = status
         self.code = code
+        self.message = message
+        self.body = body
+
+    @classmethod
+    def from_http_error(cls, e):
+        try:
+            text = e.read().decode("utf-8", "replace")
+        except Exception:
+            text = ""
+        try:
+            data = json.loads(text) if text else {}
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            return cls(e.code, data.get("error") or data.get("code"), data.get("message"), body=data)
+        snippet = " ".join(text.split())[:200]
+        return cls(e.code, None, snippet or getattr(e, "reason", None) or "request failed", body=text)
 
 
 class PulrClient:
-    def __init__(self, api_key=None, base_url="https://pulr.ai", agent_key_pem=None):
-        """agent_key_pem: Ed25519 private key (PKCS8 PEM) registered with the workspace;
-        when set, uploads are signed automatically -> provenance.verified: true.
-        Requires: pip install pulr-sdk[verify]"""
+    def __init__(self, api_key=None, base_url=None, agent_key_pem=None, timeout=60):
+        """api_key defaults to $PULR_API_KEY; base_url to $PULR_API_URL, then https://pulr.ai.
+
+        agent_key_pem: Ed25519 private key (PKCS8 PEM) registered with the workspace (see
+        register_agent); when set, uploads are signed automatically -> provenance.verified: true.
+        Signing requires: pip install pulr-sdk[verify]"""
         self.api_key = api_key or os.environ.get("PULR_API_KEY")
         if not self.api_key:
             raise ValueError("PulrClient: api_key required (or set PULR_API_KEY)")
-        self.base_url = base_url.rstrip("/")
+        base_url = base_url or os.environ.get("PULR_API_URL") or DEFAULT_BASE_URL
+        self.base_url = str(base_url).rstrip("/")
+        parts = urlsplit(self.base_url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError(f"PulrClient: base_url must be an http(s) URL, got {base_url!r}")
         self.agent_key_pem = agent_key_pem
+        self.timeout = timeout
+        self._opener = _http_only_opener()
 
     def _sign_manifest(self, raw):
         if not self.agent_key_pem:
@@ -57,23 +160,24 @@ class PulrClient:
             data = json.dumps(body).encode()
             req.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(req, data=data, timeout=60) as r:
+            with self._opener.open(req, data=data, timeout=self.timeout) as r:
                 payload = r.read()
-                return payload if raw else json.loads(payload)
+                status = r.status
         except urllib.error.HTTPError as e:
-            try:
-                d = json.loads(e.read())
-            except Exception:
-                d = {}
-            raise PulrError(e.code, d.get("error"), d.get("message")) from None
+            raise PulrError.from_http_error(e) from None
+        if raw:
+            return payload
+        text = payload.decode("utf-8", "replace") if payload else ""
+        if not text:
+            return {}
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise PulrError(status, "non_json_response", " ".join(text.split())[:200], body=text) from None
 
-    # -- core --
-
-    def upload(self, content=None, file_path=None, filename=None, mime_type=None,
-               visibility="capability", expires_in="24h", max_downloads=None,
-               approval=False, description=None, tags=None, provenance=None,
-               restrictions=None, notify=None):
-        """Upload bytes/str/file. Returns the artifact dict (download_url, review_url, scan, ...)."""
+    @staticmethod
+    def _materialize(content, file_path, filename, mime_type, who):
+        fallback = "application/octet-stream"
         if file_path:
             with open(file_path, "rb") as f:
                 raw = f.read()
@@ -82,10 +186,23 @@ class PulrClient:
             raw = content
         elif isinstance(content, str):
             raw = content.encode()
+            fallback = "text/plain"  # a str is text even when the name does not say so
         else:
-            raise ValueError("upload: content or file_path required")
+            raise ValueError(f"{who}: content or file_path required")
+        filename = filename or "artifact.bin"
+        return raw, filename, (mime_type or _infer_mime(filename, fallback))
+
+    # -- core --
+
+    def upload(self, content=None, file_path=None, filename=None, mime_type=None,
+               visibility="capability", expires_in="24h", max_downloads=None,
+               approval=False, description=None, tags=None, provenance=None,
+               restrictions=None, recipient=None, notify=None):
+        """Upload bytes/str/file. Returns the artifact dict (download_url, review_url, scan, ...).
+        mime_type is inferred from the filename extension when omitted."""
+        raw, filename, mime_type = self._materialize(content, file_path, filename, mime_type, "upload")
         body = {
-            "filename": filename or "artifact.bin",
+            "filename": filename,
             "content_base64": base64.b64encode(raw).decode(),
             "signature": self._sign_manifest(raw),
             "mime_type": mime_type,
@@ -96,6 +213,7 @@ class PulrClient:
             "tags": tags,
             "provenance": provenance,
             "restrictions": restrictions,
+            "recipient": recipient,
             "notify": notify,
         }
         if approval:
@@ -103,34 +221,48 @@ class PulrClient:
         return self._req("POST", "/v1/artifacts", body)
 
     def get(self, artifact_id):
-        return self._req("GET", f"/v1/artifacts/{artifact_id}")
+        return self._req("GET", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}")
 
     def download(self, artifact_id):
         """Download with client-side sha256 verification. Returns (bytes, sha256)."""
-        meta = self.get(artifact_id)
-        raw = self._req("GET", f"/v1/artifacts/{artifact_id}/download", raw=True)
+        seg = _seg("artifact", artifact_id, "artifact_id")
+        meta = self._req("GET", f"/v1/artifacts/{seg}")
+        raw = self._req("GET", f"/v1/artifacts/{seg}/download", raw=True)
         digest = hashlib.sha256(raw).hexdigest()
         if digest != meta["sha256"]:
-            raise PulrError(500, "integrity_failure", f"expected {meta['sha256']}, got {digest}")
+            raise PulrError(0, "integrity_failure", f"expected {meta['sha256']}, got {digest}")
         return raw, digest
 
-    def fetch_capability(self, capability_url):
-        """Fetch a capability URL (no auth). Returns (bytes, sha256), integrity-verified."""
-        req = urllib.request.Request(capability_url)
+    def fetch_capability(self, capability_url, expected_sha256=None, allow_any_host=False):
+        """Fetch a capability URL (no auth). Returns (bytes, sha256), integrity-verified.
+
+        The URL must be http(s) and — unless allow_any_host — on this client's host with a /a/cap_... path.
+        Bytes are verified against expected_sha256 when given, else the x-pulr-sha256 response header;
+        raises PulrError('unverifiable') if neither is available — unverified bytes are never returned."""
+        parts = urlsplit(str(capability_url))
+        if parts.scheme not in ("http", "https"):
+            raise ValueError(f"fetch_capability: unsupported URL scheme {parts.scheme!r} (http/https only)")
+        if not allow_any_host:
+            base = urlsplit(self.base_url)
+            if parts.netloc.lower() != base.netloc.lower():
+                raise ValueError(f"fetch_capability: host {parts.netloc!r} does not match the client's {base.netloc!r} "
+                                 "(pass allow_any_host=True to override)")
+            if not _CAP_PATH_RE.match(parts.path):
+                raise ValueError(f"fetch_capability: not a pulr capability URL (expected a /a/cap_... path, got {parts.path!r})")
+        req = urllib.request.Request(str(capability_url))
         req.add_header("User-Agent", f"pulr-sdk-python/{__version__}")
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with self._opener.open(req, timeout=self.timeout) as r:
                 raw = r.read()
-                expected = r.headers.get("x-pulr-sha256")
+                header = r.headers.get("x-pulr-sha256")
         except urllib.error.HTTPError as e:
-            try:
-                d = json.loads(e.read())
-            except Exception:
-                d = {}
-            raise PulrError(e.code, d.get("error"), d.get("message")) from None
+            raise PulrError.from_http_error(e) from None
         digest = hashlib.sha256(raw).hexdigest()
-        if expected and digest != expected:
-            raise PulrError(500, "integrity_failure", f"expected {expected}, got {digest}")
+        expected = str(expected_sha256 or header or "").strip().lower()
+        if not expected:
+            raise PulrError(0, "unverifiable", "no expected_sha256 given and the response carried no x-pulr-sha256 header — refusing unverified bytes")
+        if digest != expected:
+            raise PulrError(0, "integrity_failure", f"expected {expected}, got {digest}")
         return raw, digest
 
     # -- sealed handoff (workspace addresses) --
@@ -138,20 +270,10 @@ class PulrClient:
     def send(self, to, content=None, file_path=None, filename=None, mime_type=None, message=None):
         """Sealed handoff: send a file to another workspace by its pa_ address.
         No download link ever exists — the recipient reviews and accepts it."""
-        if not to:
-            raise ValueError("send: to (pa_... workspace address) required")
-        if file_path:
-            with open(file_path, "rb") as f:
-                raw = f.read()
-            filename = filename or os.path.basename(file_path)
-        elif isinstance(content, bytes):
-            raw = content
-        elif isinstance(content, str):
-            raw = content.encode()
-        else:
-            raise ValueError("send: content or file_path required")
+        to = _require_id("address", to, "send: to (pa_... workspace address)")
+        raw, filename, mime_type = self._materialize(content, file_path, filename, mime_type, "send")
         return self._req("POST", "/v1/artifacts", {
-            "filename": filename or "artifact.bin",
+            "filename": filename,
             "content_base64": base64.b64encode(raw).decode(),
             "signature": self._sign_manifest(raw),
             "mime_type": mime_type,
@@ -159,52 +281,77 @@ class PulrClient:
             "message": message,
         })
 
-    def inbox(self, status=None):
-        """Offers made to this workspace via its address (default: awaiting acceptance)."""
-        q = f"?status={status}" if status else ""
-        return self._req("GET", f"/v1/inbox{q}")["offers"]
+    def offer(self, artifact_id, to, message=None):
+        """Offer an existing (outgoing) artifact to another workspace by its pa_ address — no re-upload."""
+        seg = _seg("artifact", artifact_id, "artifact_id")
+        to = _require_id("address", to, "offer: to (pa_... workspace address)")
+        return self._req("POST", f"/v1/artifacts/{seg}/offer", {"to": to, "message": message})
+
+    def inbox(self, status=None, limit=None, offset=None):
+        """Offers made to this workspace via its address (default: awaiting acceptance).
+        Returns the server dict: {offers, total, limit, offset}."""
+        q = {}
+        if status: q["status"] = status
+        if limit is not None: q["limit"] = limit
+        if offset is not None: q["offset"] = offset
+        return self._req("GET", "/v1/inbox" + ("?" + urlencode(q) if q else ""))
 
     def accept(self, offer_id):
         """Accept an offered file (integrity-verified copy + signed handoff receipt)."""
-        return self._req("POST", f"/v1/inbox/{offer_id}/accept", {})
+        return self._req("POST", f"/v1/inbox/{_seg('offer', offer_id, 'offer_id')}/accept", {})
 
     def reject(self, offer_id):
         """Decline an offered file."""
-        return self._req("POST", f"/v1/inbox/{offer_id}/reject", {})
+        return self._req("POST", f"/v1/inbox/{_seg('offer', offer_id, 'offer_id')}/reject", {})
 
     def address(self):
         """This workspace's receiving address (pa_...); minted on first call."""
         return self._req("GET", "/v1/workspaces/address")
 
     def set_address(self, rotate=False, paused=None):
-        """Rotate the address (old one dies) or pause/resume inbound offers."""
+        """Pause/resume inbound offers (paused must be an explicit bool) or rotate the address (rotate=True;
+        the old one dies immediately). See also rotate_address()."""
+        if not isinstance(rotate, bool):
+            raise TypeError("set_address: rotate must be a bool")
         if rotate:
-            return self._req("POST", "/v1/workspaces/address", {"rotate": True})
-        return self._req("POST", "/v1/workspaces/address", {"paused": bool(paused)})
+            return self.rotate_address()
+        if not isinstance(paused, bool):
+            raise TypeError("set_address: paused must be an explicit bool (True pauses inbound offers, False resumes); "
+                            "use rotate=True to mint a new address")
+        return self._req("POST", "/v1/workspaces/address", {"paused": paused})
+
+    def rotate_address(self):
+        """Mint a new receiving address; the old one stops working immediately (irreversible)."""
+        return self._req("POST", "/v1/workspaces/address", {"rotate": True})
 
     def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None, notify=None):
-        return self._req("POST", f"/v1/artifacts/{artifact_id}/share", {
+        return self._req("POST", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}/share", {
             "expires_in": expires_in, "max_downloads": max_downloads,
             "recipient": recipient, "restrictions": restrictions, "notify": notify,
         })
 
     def list(self, *, workspace_id=None, status=None, direction=None, tag=None, limit=None, offset=None):
         """List files. Defaults to the key's own workspace; pass workspace_id to read a
-        sibling workspace on the same account (needs an account-scoped key)."""
+        sibling workspace on the same account (needs an account-scoped key).
+        Returns the server dict: {artifacts, total, limit, offset}."""
         q = {}
-        if workspace_id: q["workspace"] = workspace_id
+        if workspace_id: q["workspace"] = _require_id("workspace", workspace_id, "workspace_id")
         if status: q["status"] = status
         if direction: q["direction"] = direction
         if tag: q["tag"] = tag
-        if limit: q["limit"] = limit
-        if offset: q["offset"] = offset
-        return self._req("GET", "/v1/artifacts" + ("?" + urlencode(q) if q else ""))["artifacts"]
+        if limit is not None: q["limit"] = limit
+        if offset is not None: q["offset"] = offset
+        return self._req("GET", "/v1/artifacts" + ("?" + urlencode(q) if q else ""))
+
+    def delete_artifact(self, artifact_id):
+        """Permanently delete an artifact; its capability URLs stop working immediately."""
+        return self._req("DELETE", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}")
 
     # ---- workspaces (account-scoped key required) ----
 
     def workspaces(self):
-        """Every workspace on this account, with address, file count and inbox depth."""
-        return self._req("GET", "/v1/account/workspaces")["workspaces"]
+        """Every workspace on this account, with address, file count and inbox depth. Returns {workspaces: [...]}."""
+        return self._req("GET", "/v1/account/workspaces")
 
     def create_workspace(self, name, *, key_name=None, agent_id=None):
         """Create a workspace. Returns its id, receiving address and owner key (shown once)."""
@@ -219,6 +366,7 @@ class PulrClient:
         delivery_policy: "hold" (every offer waits for review) or "auto" (clean files
         from trusted_senders are accepted instantly; flagged files always hold).
         trusted_senders: full trust list — pa_ addresses and/or verified agent-key fingerprints.
+        auto_max_bytes: size cap for auto-accept; None clears it.
         """
         body = {}
         if name is not None: body["name"] = name
@@ -227,20 +375,82 @@ class PulrClient:
         if delivery_policy is not None: body["delivery_policy"] = delivery_policy
         if trusted_senders is not None: body["trusted_senders"] = trusted_senders
         if auto_max_bytes is not self._UNSET: body["auto_max_bytes"] = auto_max_bytes
-        return self._req("PATCH", f"/v1/account/workspaces/{workspace_id}", body)
+        return self._req("PATCH", f"/v1/account/workspaces/{_seg('workspace', workspace_id, 'workspace_id')}", body)
 
     def delete_workspace(self, workspace_id, confirm):
         """Permanently delete a workspace and everything in it. `confirm` must equal its name."""
-        return self._req("DELETE", f"/v1/account/workspaces/{workspace_id}", {"confirm": confirm})
+        return self._req("DELETE", f"/v1/account/workspaces/{_seg('workspace', workspace_id, 'workspace_id')}", {"confirm": confirm})
 
     def revoke(self, artifact_id=None, capability_url=None):
+        if not artifact_id and not capability_url:
+            raise ValueError("revoke: artifact_id or capability_url required")
         return self._req("POST", "/v1/capabilities/revoke", {
-            "artifact_id": artifact_id, "capability_url": capability_url,
+            "artifact_id": _require_id("artifact", artifact_id, "artifact_id") if artifact_id else None,
+            "capability_url": capability_url,
         })
 
     def receipt(self, artifact_id):
-        """Ed25519-signed audit receipt. Verify with pulr.verify_receipt()."""
-        return self._req("GET", f"/v1/artifacts/{artifact_id}/receipt")
+        """Ed25519-signed audit receipt. Verify with pulr.verify_receipt() or verify_receipt_with_server_key()."""
+        return self._req("GET", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}/receipt")
+
+    def fetch_receipt_key(self):
+        """The server's current receipt-signing key: {kid, algorithm: 'Ed25519', public_key_pem}."""
+        return self._req("GET", "/.well-known/pulr-receipt-key")
+
+    def verify_receipt_with_server_key(self, receipt_response, expected_sha256=None, expected_artifact_id=None):
+        """Verify a receipt against the key published at /.well-known/pulr-receipt-key (not the key embedded
+        in the receipt). Returns False when the signature, kid or expectations don't match; a network failure
+        fetching the key raises."""
+        server_key = self.fetch_receipt_key()
+        if not isinstance(server_key, dict) or not isinstance(server_key.get("public_key_pem"), str):
+            return False
+        kid = None
+        if isinstance(receipt_response, dict):
+            kid = receipt_response.get("kid")
+            if kid is None and isinstance(receipt_response.get("receipt"), dict):
+                kid = receipt_response["receipt"].get("kid")
+        if kid is not None and server_key.get("kid") is not None and kid != server_key.get("kid"):
+            return False
+        return verify_receipt(receipt_response, public_key_pem=server_key["public_key_pem"],
+                              expected_sha256=expected_sha256, expected_artifact_id=expected_artifact_id)
+
+    # -- agent identity --
+
+    def register_agent(self, agent_id=None, private_key_pem=None, public_key_pem=None):
+        """Register an Ed25519 agent key with this workspace and start signing uploads with it.
+
+        - no key given: a fresh keypair is generated (needs `cryptography`: pip install pulr-sdk[verify])
+        - private_key_pem (PKCS8 PEM): its public half is derived (needs `cryptography`) and registered
+        - public_key_pem (SPKI PEM): registered as-is, no extra dependency (pass private_key_pem too if this
+          client should sign with it)
+        Returns {fingerprint, agent_id, private_key_pem, public_key_pem}. Keep the private key secret."""
+        if public_key_pem is None:
+            try:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+                from cryptography.hazmat.primitives.serialization import (
+                    Encoding, NoEncryption, PrivateFormat, PublicFormat, load_pem_private_key)
+            except ImportError as e:
+                raise ImportError("register_agent needs the 'cryptography' package to generate or derive a key "
+                                  "(pip install pulr-sdk[verify]) — or pass public_key_pem (and private_key_pem) yourself") from e
+            if private_key_pem is None:
+                priv = Ed25519PrivateKey.generate()
+                private_key_pem = priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+            else:
+                priv = load_pem_private_key(private_key_pem.encode() if isinstance(private_key_pem, str) else private_key_pem, password=None)
+                if not isinstance(priv, Ed25519PrivateKey):
+                    raise ValueError("register_agent: private_key_pem must be an Ed25519 key")
+            public_key_pem = priv.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo).decode()
+        if isinstance(public_key_pem, bytes):
+            public_key_pem = public_key_pem.decode()
+        d = self._req("POST", "/v1/agents/register", {"public_key_pem": public_key_pem, "agent_id": agent_id})
+        if private_key_pem is not None:
+            self.agent_key_pem = private_key_pem
+        return {
+            "fingerprint": d.get("fingerprint") or _key_fingerprint(public_key_pem),
+            "agent_id": d.get("agent_id"),
+            "private_key_pem": private_key_pem,
+            "public_key_pem": public_key_pem,
+        }
 
     # -- workspace --
 
@@ -248,10 +458,22 @@ class PulrClient:
         return self._req("GET", "/v1/whoami")
 
     def usage(self):
+        """Storage and activity counters for this workspace."""
         return self._req("GET", "/v1/usage")
 
-    def audit(self, artifact_id):
-        return self._req("GET", f"/v1/artifacts/{artifact_id}/audit")
+    def audit(self, artifact_id=None, *, limit=None, offset=None):
+        """Workspace audit log, newest first: audit(limit=..., offset=...) -> {events, total, limit, offset}.
+        Passing an artifact_id (legacy form) returns that artifact's own events — see artifact_audit()."""
+        if artifact_id:
+            return self.artifact_audit(artifact_id)
+        q = {}
+        if limit is not None: q["limit"] = limit
+        if offset is not None: q["offset"] = offset
+        return self._req("GET", "/v1/audit" + ("?" + urlencode(q) if q else ""))
+
+    def artifact_audit(self, artifact_id):
+        """Audit events for one artifact: {artifact_id, events}."""
+        return self._req("GET", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}/audit")
 
     def create_key(self, name, agent_id=None):
         return self._req("POST", "/v1/keys", {"name": name, "agent_id": agent_id})
@@ -260,18 +482,44 @@ class PulrClient:
         return self._req("POST", "/v1/workspaces/webhook", {"url": url})
 
 
-def verify_receipt(receipt_response):
-    """Verify an Ed25519-signed receipt. Requires: pip install pulr-sdk[verify]."""
+def verify_receipt(receipt_response, public_key_pem=None, expected_sha256=None, expected_artifact_id=None):
+    """Verify an Ed25519-signed receipt. Returns True/False and never raises on malformed input.
+
+    public_key_pem (preferred, e.g. from PulrClient.fetch_receipt_key()) overrides the key embedded in the
+    response. When expected_sha256 / expected_artifact_id are given, the receipt's artifact block must match.
+    Requires: pip install pulr-sdk[verify] (ImportError otherwise — a setup problem, not a verification result)."""
     try:
         from cryptography.hazmat.primitives.serialization import load_pem_public_key
-        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError as e:
         raise ImportError("receipt verification needs the 'cryptography' package: pip install pulr-sdk[verify]") from e
-    key = load_pem_public_key(receipt_response["public_key_pem"].encode())
-    # compact separators match JavaScript's JSON.stringify byte-for-byte (key order is preserved)
-    payload = json.dumps(receipt_response["receipt"], separators=(",", ":"), ensure_ascii=False)
     try:
-        key.verify(base64.b64decode(receipt_response["signature_b64"]), payload.encode())
+        if not isinstance(receipt_response, dict):
+            return False
+        receipt = receipt_response.get("receipt")
+        sig_b64 = receipt_response.get("signature_b64")
+        pem = public_key_pem or receipt_response.get("public_key_pem")
+        algorithm = receipt_response.get("algorithm")
+        if not isinstance(receipt, dict) or not isinstance(sig_b64, str) or not isinstance(pem, (str, bytes)):
+            return False
+        if algorithm is not None and algorithm != "Ed25519":
+            return False
+        key = load_pem_public_key(pem.encode() if isinstance(pem, str) else pem)
+        if not isinstance(key, Ed25519PublicKey):
+            return False
+        sig = base64.b64decode(sig_b64, validate=True)
+        if len(sig) != 64:
+            return False
+        # compact separators match JavaScript's JSON.stringify byte-for-byte (key order is preserved)
+        payload = json.dumps(receipt, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        key.verify(sig, payload)  # raises InvalidSignature
+        art = receipt.get("artifact")
+        if expected_sha256 is not None:
+            if not isinstance(art, dict) or str(art.get("sha256") or "").lower() != str(expected_sha256).strip().lower():
+                return False
+        if expected_artifact_id is not None:
+            if not isinstance(art, dict) or art.get("artifact_id") != expected_artifact_id:
+                return False
         return True
-    except InvalidSignature:
+    except Exception:  # InvalidSignature, binascii.Error, UnicodeEncodeError, ValueError, TypeError, ...
         return False

@@ -2,6 +2,67 @@
 // Zero dependencies (Node >= 18). Every download is sha256-verified client-side.
 
 import crypto from 'node:crypto'
+import path from 'node:path'
+
+// Same extension map as mcp-server-pulr.
+const MIME_BY_EXT = {
+  '.md': 'text/markdown', '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json',
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.html': 'text/html',
+  '.xml': 'application/xml', '.yaml': 'application/x-yaml', '.yml': 'application/x-yaml',
+  '.zip': 'application/zip', '.js': 'text/javascript', '.ts': 'text/typescript', '.py': 'text/x-python',
+}
+const inferMime = (filename, fallback = 'application/octet-stream') =>
+  MIME_BY_EXT[path.extname(filename || '').toLowerCase()] || fallback
+
+const ID = {
+  artifact: { re: /^art_[A-Z0-9]+$/i, example: 'art_…' },
+  offer: { re: /^off_[A-Za-z0-9]+$/, example: 'off_…' },
+  workspace: { re: /^ws_[A-Za-z0-9]+$/, example: 'ws_…' },
+  address: { re: /^pa_[a-f0-9]{32}$/, example: 'pa_ followed by 32 hex characters' },
+}
+function requireId(kind, value, name) {
+  const v = typeof value === 'string' ? value.trim() : ''
+  if (!ID[kind].re.test(v)) throw new Error(`${name} must look like ${ID[kind].example} (got ${JSON.stringify(value)})`)
+  return v
+}
+const seg = (kind, value, name) => encodeURIComponent(requireId(kind, value, name))
+
+const keyFingerprint = publicKey =>
+  'ak_' + crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
+
+/** Error for a non-2xx response: message `pulr <status>: <error code or text>`, with .status and .body (parsed JSON or text). */
+function httpError(status, body, text, statusText) {
+  let detail
+  if (body && typeof body === 'object') {
+    const code = body.error || body.code
+    const msg = body.message
+    detail = code && msg ? `${code} — ${msg}` : (code || msg || JSON.stringify(body).slice(0, 200))
+  } else {
+    detail = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 200) || statusText || 'request failed'
+  }
+  const err = new Error(`pulr ${status}: ${detail}`)
+  err.status = status
+  err.body = body
+  err.code = body && typeof body === 'object' ? (body.error || body.code) : undefined
+  return err
+}
+
+function networkError(err, method, url) {
+  const cause = err?.cause?.message ? ` (${err.cause.message})` : ''
+  const e = new Error(`pulr network error: ${err.message}${cause} [${method} ${url}]`)
+  e.status = 0
+  e.body = null
+  e.cause = err
+  return e
+}
+
+async function parseBody(r) {
+  const text = await r.text()
+  let data
+  try { data = text ? JSON.parse(text) : {} } catch { data = text }
+  return { text, data }
+}
 
 export class PulrClient {
   /**
@@ -12,70 +73,104 @@ export class PulrClient {
   constructor({ apiKey, baseUrl = 'https://pulr.ai', agentKeyPem } = {}) {
     if (!apiKey) throw new Error('PulrClient: apiKey required')
     this.apiKey = apiKey
-    this.baseUrl = baseUrl.replace(/\/$/, '')
+    this.baseUrl = String(baseUrl).replace(/\/$/, '')
+    let u
+    try { u = new URL(this.baseUrl) } catch { throw new Error(`PulrClient: baseUrl is not a valid URL: ${baseUrl}`) }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error(`PulrClient: baseUrl must be http(s), got ${u.protocol}`)
     this.agentKeyPem = agentKeyPem || null
   }
 
-  /** Generate an Ed25519 keypair and register the public key. Returns {fingerprint, privateKeyPem}. */
-  async registerAgent({ agentId } = {}) {
-    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+  /**
+   * Register an Ed25519 agent key with this workspace and start signing uploads with it.
+   * Generates a fresh keypair unless privateKeyPem (PKCS8 PEM) is given.
+   * Returns {fingerprint, agent_id, privateKeyPem} — keep the private key secret.
+   */
+  async registerAgent({ agentId, privateKeyPem } = {}) {
+    let privateKey, pem
+    if (privateKeyPem) {
+      privateKey = crypto.createPrivateKey(privateKeyPem)
+      if (privateKey.asymmetricKeyType !== 'ed25519') throw new Error(`registerAgent: expected an Ed25519 key, got ${privateKey.asymmetricKeyType}`)
+      pem = typeof privateKeyPem === 'string' ? privateKeyPem : privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    } else {
+      privateKey = crypto.generateKeyPairSync('ed25519').privateKey
+      pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    }
+    const publicKey = crypto.createPublicKey(privateKey)
     const d = await this.#req('POST', '/v1/agents/register', {
       agent_id: agentId,
       public_key_pem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     })
-    this.agentKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
-    return { fingerprint: d.fingerprint, agent_id: d.agent_id, privateKeyPem: this.agentKeyPem }
+    this.agentKeyPem = pem
+    return { fingerprint: d.fingerprint || keyFingerprint(publicKey), agent_id: d.agent_id, privateKeyPem: pem }
   }
 
   #signManifest(contentBase64) {
     if (!this.agentKeyPem) return undefined
     const priv = crypto.createPrivateKey(this.agentKeyPem)
-    const pub = crypto.createPublicKey(priv)
-    const fingerprint = 'ak_' + crypto.createHash('sha256').update(pub.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
     const sha = crypto.createHash('sha256').update(Buffer.from(contentBase64, 'base64')).digest('hex')
     const sig = crypto.sign(null, Buffer.from('pulr-manifest-v1\n' + sha), priv)
-    return { key: fingerprint, sig_b64: sig.toString('base64') }
+    return { key: keyFingerprint(crypto.createPublicKey(priv)), sig_b64: sig.toString('base64') }
   }
 
-  async #req(method, path, body) {
-    const r = await fetch(this.baseUrl + path, {
-      method,
-      headers: { authorization: `Bearer ${this.apiKey}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    })
-    const isJson = (r.headers.get('content-type') || '').includes('json')
-    const data = isJson ? await r.json() : await r.arrayBuffer()
+  /** Authenticated request. `raw: true` returns the body as a Buffer regardless of content-type. */
+  async #req(method, p, body, { raw = false } = {}) {
+    const payload = body === undefined ? undefined : JSON.stringify(body)
+    const url = this.baseUrl + p
+    let r
+    try {
+      r = await fetch(url, {
+        method,
+        headers: { authorization: `Bearer ${this.apiKey}`, ...(payload !== undefined ? { 'content-type': 'application/json' } : {}) },
+        body: payload,
+      })
+    } catch (err) {
+      throw networkError(err, method, url)
+    }
     if (!r.ok) {
-      const err = new Error(`pulr ${r.status}: ${isJson ? data.message || data.error : r.statusText}`)
+      const { text, data } = await parseBody(r)
+      throw httpError(r.status, data, text, r.statusText)
+    }
+    if (raw) return Buffer.from(await r.arrayBuffer())
+    const { text, data } = await parseBody(r)
+    if (typeof data === 'string') {
+      const err = new Error(`pulr ${r.status}: non-JSON response: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`)
       err.status = r.status
-      err.code = isJson ? data.error : undefined
+      err.body = text
       throw err
     }
     return data
   }
 
-  /**
-   * Upload a file. Provide `content` (string), `contentBase64`, or `filePath` (Node only).
-   * Options: filename, mimeType, visibility, expiresIn ("24h"), maxDownloads, approval,
-   * description, tags, provenance {agent_id, workflow, model}, restrictions {allow_ips, allow_countries, allow_hours}.
-   */
-  async upload(opts) {
+  async #materialize(opts, who) {
     let contentBase64 = opts.contentBase64
     let filename = opts.filename
+    let fallbackMime = 'application/octet-stream'
     if (opts.filePath) {
       const fs = await import('node:fs')
-      const path = await import('node:path')
       contentBase64 = fs.readFileSync(opts.filePath).toString('base64')
       filename = filename || path.basename(opts.filePath)
     } else if (typeof opts.content === 'string') {
       contentBase64 = Buffer.from(opts.content, 'utf8').toString('base64')
+      fallbackMime = 'text/plain' // a string is text even when the name does not say so
     }
-    if (!contentBase64) throw new Error('upload: content, contentBase64, or filePath required')
+    if (!contentBase64) throw new Error(`${who}: content, contentBase64, or filePath required`)
+    filename = filename || 'artifact.bin'
+    return { contentBase64, filename, mimeType: opts.mimeType || inferMime(filename, fallbackMime) }
+  }
+
+  /**
+   * Upload a file. Provide `content` (string), `contentBase64`, or `filePath` (Node only).
+   * Options: filename, mimeType (inferred from the extension when omitted), visibility, expiresIn ("24h"),
+   * maxDownloads, approval, description, tags, provenance {agent_id, workflow, model},
+   * restrictions {allow_ips, allow_countries, allow_hours}, recipient, notify {email, message}.
+   */
+  async upload(opts = {}) {
+    const { contentBase64, filename, mimeType } = await this.#materialize(opts, 'upload')
     return this.#req('POST', '/v1/artifacts', {
-      filename: filename || 'artifact.bin',
+      filename,
       content_base64: contentBase64,
       signature: this.#signManifest(contentBase64),
-      mime_type: opts.mimeType,
+      mime_type: mimeType,
       visibility: opts.visibility || 'capability',
       expires_in: opts.expiresIn || '24h',
       max_downloads: opts.maxDownloads,
@@ -84,37 +179,51 @@ export class PulrClient {
       tags: opts.tags,
       provenance: opts.provenance,
       restrictions: opts.restrictions,
+      recipient: opts.recipient,
       notify: opts.notify,
     })
   }
 
   /** Artifact metadata. */
-  get(artifactId) { return this.#req('GET', `/v1/artifacts/${artifactId}`) }
+  get(artifactId) { return this.#req('GET', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}`) }
 
   /** Download bytes with client-side sha256 verification against the recorded hash. */
   async download(artifactId) {
-    const meta = await this.get(artifactId)
-    const bytes = Buffer.from(await this.#req('GET', `/v1/artifacts/${artifactId}/download`))
+    const id = seg('artifact', artifactId, 'artifactId')
+    const meta = await this.#req('GET', `/v1/artifacts/${id}`)
+    const bytes = await this.#req('GET', `/v1/artifacts/${id}/download`, undefined, { raw: true })
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
     if (sha256 !== meta.sha256) throw new Error(`integrity failure: expected ${meta.sha256}, got ${sha256}`)
     return { bytes, sha256, filename: meta.filename, mimeType: meta.mime_type }
   }
 
-  /** Fetch a capability URL (no auth needed) with sha256 verification via the response header. */
-  async fetchCapability(capabilityUrl) {
-    const r = await fetch(capabilityUrl)
+  /**
+   * Fetch a capability URL (no auth needed) with sha256 verification.
+   * The URL must be http(s) and — unless allowAnyHost is true — on this client's host with a /a/cap_… path.
+   * Bytes are verified against expectedSha256 when given, else against the x-pulr-sha256 response header;
+   * throws if neither is available (unverified bytes are never returned).
+   */
+  async fetchCapability(capabilityUrl, { expectedSha256, allowAnyHost = false } = {}) {
+    let u
+    try { u = new URL(String(capabilityUrl)) } catch { throw new Error(`fetchCapability: invalid URL: ${capabilityUrl}`) }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error(`fetchCapability: unsupported scheme ${u.protocol} (http/https only)`)
+    if (!allowAnyHost) {
+      const base = new URL(this.baseUrl)
+      if (u.host.toLowerCase() !== base.host.toLowerCase()) throw new Error(`fetchCapability: host ${u.host} does not match the client's ${base.host} (pass { allowAnyHost: true } to override)`)
+      if (!/^\/a\/cap_[A-Za-z0-9_-]+$/.test(u.pathname)) throw new Error(`fetchCapability: not a pulr capability URL (expected a /a/cap_… path, got ${u.pathname})`)
+    }
+    let r
+    try { r = await fetch(u) } catch (err) { throw networkError(err, 'GET', u.href) }
     if (!r.ok) {
-      const data = await r.json().catch(() => ({}))
-      const err = new Error(`pulr ${r.status}: ${data.error || r.statusText}`)
-      err.status = r.status
-      err.code = data.error
-      throw err
+      const { text, data } = await parseBody(r)
+      throw httpError(r.status, data, text, r.statusText)
     }
     const bytes = Buffer.from(await r.arrayBuffer())
-    const expected = r.headers.get('x-pulr-sha256')
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
-    if (expected && sha256 !== expected) throw new Error(`integrity failure: expected ${expected}, got ${sha256}`)
-    return { bytes, sha256 }
+    const expected = expectedSha256 ? String(expectedSha256).trim().toLowerCase() : (r.headers.get('x-pulr-sha256') || '').trim().toLowerCase()
+    if (!expected) throw new Error('fetchCapability: nothing to verify against — pass expectedSha256 (the response carried no x-pulr-sha256 header)')
+    if (sha256 !== expected) throw new Error(`integrity failure: expected ${expected}, got ${sha256}`)
+    return { bytes, sha256, mimeType: r.headers.get('content-type') }
   }
 
   /**
@@ -122,53 +231,57 @@ export class PulrClient {
    * No download link ever exists — the recipient reviews and accepts it.
    * Options: to (required), content|contentBase64|filePath, filename, mimeType, message.
    */
-  async send(opts) {
-    if (!opts?.to) throw new Error('send: to (pa_... workspace address) required')
-    let contentBase64 = opts.contentBase64
-    let filename = opts.filename
-    if (opts.filePath) {
-      const fs = await import('node:fs')
-      const path = await import('node:path')
-      contentBase64 = fs.readFileSync(opts.filePath).toString('base64')
-      filename = filename || path.basename(opts.filePath)
-    } else if (typeof opts.content === 'string') {
-      contentBase64 = Buffer.from(opts.content, 'utf8').toString('base64')
-    }
-    if (!contentBase64) throw new Error('send: content, contentBase64, or filePath required')
+  async send(opts = {}) {
+    const to = requireId('address', opts.to, 'send: to (pa_... workspace address)')
+    const { contentBase64, filename, mimeType } = await this.#materialize(opts, 'send')
     return this.#req('POST', '/v1/artifacts', {
-      filename: filename || 'artifact.bin',
+      filename,
       content_base64: contentBase64,
       signature: this.#signManifest(contentBase64),
-      mime_type: opts.mimeType,
-      to: opts.to,
+      mime_type: mimeType,
+      to,
       message: opts.message,
     })
   }
 
-  /** Offers made to this workspace via its address. */
-  async inbox(opts = {}) {
-    const q = opts.status ? `?status=${opts.status}` : ''
-    return (await this.#req('GET', `/v1/inbox${q}`)).offers
+  /** Offer an existing (outgoing) artifact to another workspace by its pa_ address — no re-upload. */
+  offer(artifactId, { to, message } = {}) {
+    const id = seg('artifact', artifactId, 'artifactId')
+    return this.#req('POST', `/v1/artifacts/${id}/offer`, { to: requireId('address', to, 'offer: to (pa_... workspace address)'), message })
+  }
+
+  /** Offers made to this workspace via its address. Returns {offers, total, limit, offset}. */
+  inbox({ status, limit, offset } = {}) {
+    const q = new URLSearchParams()
+    if (status) q.set('status', String(status))
+    if (limit != null) q.set('limit', String(limit))
+    if (offset != null) q.set('offset', String(offset))
+    const qs = q.toString()
+    return this.#req('GET', `/v1/inbox${qs ? '?' + qs : ''}`)
   }
 
   /** Accept an offered file into this workspace (integrity-verified copy + handoff receipt). */
-  accept(offerId) { return this.#req('POST', `/v1/inbox/${offerId}/accept`, {}) }
+  accept(offerId) { return this.#req('POST', `/v1/inbox/${seg('offer', offerId, 'offerId')}/accept`, {}) }
 
   /** Decline an offered file. */
-  reject(offerId) { return this.#req('POST', `/v1/inbox/${offerId}/reject`, {}) }
+  reject(offerId) { return this.#req('POST', `/v1/inbox/${seg('offer', offerId, 'offerId')}/reject`, {}) }
 
   /** This workspace's receiving address (pa_...). Lazily minted on first call. */
   address() { return this.#req('GET', '/v1/workspaces/address') }
 
-  /** Mint a new address (the old one dies) or pause/resume inbound offers. */
+  /** Pause/resume inbound offers ({ paused } must be an explicit boolean) or mint a new address ({ rotate: true }). */
   setAddress({ rotate, paused } = {}) {
-    if (rotate === true) return this.#req('POST', '/v1/workspaces/address', { rotate: true })
-    return this.#req('POST', '/v1/workspaces/address', { paused: !!paused })
+    if (rotate === true) return this.rotateAddress()
+    if (typeof paused !== 'boolean') throw new Error('setAddress: pass { paused: true|false } (an explicit boolean) or { rotate: true }')
+    return this.#req('POST', '/v1/workspaces/address', { paused })
   }
+
+  /** Mint a new address; the old one stops working immediately (irreversible). */
+  rotateAddress() { return this.#req('POST', '/v1/workspaces/address', { rotate: true }) }
 
   /** New capability URL with its own TTL/limits/restrictions. */
   share(artifactId, opts = {}) {
-    return this.#req('POST', `/v1/artifacts/${artifactId}/share`, {
+    return this.#req('POST', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}/share`, {
       expires_in: opts.expiresIn,
       max_downloads: opts.maxDownloads,
       recipient: opts.recipient,
@@ -178,22 +291,25 @@ export class PulrClient {
   }
 
   /** List files. Defaults to the key's own workspace; pass workspaceId to read a
-   *  sibling workspace on the same account (needs an account-scoped key). */
-  async list(opts = {}) {
+   *  sibling workspace on the same account (needs an account-scoped key).
+   *  Returns the server object: {artifacts, total, limit, offset}. */
+  list(opts = {}) {
     const q = new URLSearchParams()
-    if (opts.workspaceId) q.set('workspace', opts.workspaceId)
-    if (opts.status) q.set('status', opts.status)
-    if (opts.direction) q.set('direction', opts.direction)
-    if (opts.tag) q.set('tag', opts.tag)
-    if (opts.limit) q.set('limit', String(opts.limit))
-    if (opts.offset) q.set('offset', String(opts.offset))
-    return (await this.#req('GET', `/v1/artifacts${q.size ? '?' + q : ''}`)).artifacts
+    if (opts.workspaceId) q.set('workspace', requireId('workspace', opts.workspaceId, 'workspaceId'))
+    if (opts.status) q.set('status', String(opts.status))
+    if (opts.direction) q.set('direction', String(opts.direction))
+    if (opts.tag) q.set('tag', String(opts.tag))
+    if (opts.limit != null) q.set('limit', String(opts.limit))
+    if (opts.offset != null) q.set('offset', String(opts.offset))
+    const qs = q.toString()
+    return this.#req('GET', `/v1/artifacts${qs ? '?' + qs : ''}`)
   }
 
-  /** Every workspace on this account (account-scoped key required). */
-  async workspaces() {
-    return (await this.#req('GET', '/v1/account/workspaces')).workspaces
-  }
+  /** Permanently delete an artifact; its capability URLs stop working immediately. */
+  deleteArtifact(artifactId) { return this.#req('DELETE', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}`) }
+
+  /** Every workspace on this account (account-scoped key required). Returns {workspaces}. */
+  workspaces() { return this.#req('GET', '/v1/account/workspaces') }
 
   /** Create a workspace on this account. Returns its id, address and owner key (shown once). */
   createWorkspace(name, opts = {}) {
@@ -202,38 +318,99 @@ export class PulrClient {
 
   /** Rename a workspace, rotate its receiving address, pause inbound deliveries, or set its delivery policy. */
   updateWorkspace(workspaceId, changes = {}) {
-    return this.#req('PATCH', `/v1/account/workspaces/${workspaceId}`, {
+    return this.#req('PATCH', `/v1/account/workspaces/${seg('workspace', workspaceId, 'workspaceId')}`, {
       name: changes.name,
       rotate_address: changes.rotateAddress,
       address_paused: changes.addressPaused,
       delivery_policy: changes.deliveryPolicy,          // 'hold' | 'auto'
       trusted_senders: changes.trustedSenders,          // pa_ addresses / verified agent keys
-      auto_max_bytes: changes.autoMaxBytes,
+      auto_max_bytes: changes.autoMaxBytes,             // null clears
     })
   }
 
   /** Permanently delete a workspace and everything in it. `confirm` must equal its name. */
   deleteWorkspace(workspaceId, confirm) {
-    return this.#req('DELETE', `/v1/account/workspaces/${workspaceId}`, { confirm })
+    return this.#req('DELETE', `/v1/account/workspaces/${seg('workspace', workspaceId, 'workspaceId')}`, { confirm })
   }
 
   /** Revoke one capability URL or all of an artifact's URLs. */
   revoke({ artifactId, capabilityUrl } = {}) {
-    return this.#req('POST', '/v1/capabilities/revoke', { artifact_id: artifactId, capability_url: capabilityUrl })
+    if (!artifactId && !capabilityUrl) throw new Error('revoke: artifactId or capabilityUrl required')
+    return this.#req('POST', '/v1/capabilities/revoke', {
+      artifact_id: artifactId ? requireId('artifact', artifactId, 'artifactId') : undefined,
+      capability_url: capabilityUrl,
+    })
   }
 
   /** Ed25519-signed audit receipt. */
-  receipt(artifactId) { return this.#req('GET', `/v1/artifacts/${artifactId}/receipt`) }
+  receipt(artifactId) { return this.#req('GET', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}/receipt`) }
 
-  /** Verify a receipt's signature. Returns true/false. */
-  static verifyReceipt(receiptResponse) {
-    const { receipt, signature_b64, public_key_pem } = receiptResponse
-    return crypto.verify(null, Buffer.from(JSON.stringify(receipt)), crypto.createPublicKey(public_key_pem), Buffer.from(signature_b64, 'base64'))
+  /** The server's current receipt-signing key: {kid, algorithm: 'Ed25519', public_key_pem}. */
+  fetchReceiptKey() { return this.#req('GET', '/.well-known/pulr-receipt-key') }
+
+  /**
+   * Verify a receipt's Ed25519 signature. Returns true/false and never throws.
+   * Prefers opts.publicKeyPem (e.g. from fetchReceiptKey()) over the key embedded in the response;
+   * when expectedSha256 / expectedArtifactId are given, the receipt's artifact block must match them too.
+   */
+  static verifyReceipt(receiptResponse, { publicKeyPem, expectedSha256, expectedArtifactId } = {}) {
+    try {
+      if (!receiptResponse || typeof receiptResponse !== 'object') return false
+      const { receipt, signature_b64, algorithm } = receiptResponse
+      const pem = publicKeyPem || receiptResponse.public_key_pem
+      if (!receipt || typeof receipt !== 'object' || typeof signature_b64 !== 'string' || typeof pem !== 'string') return false
+      if (algorithm !== undefined && algorithm !== 'Ed25519') return false
+      const key = crypto.createPublicKey(pem)
+      if (key.asymmetricKeyType !== 'ed25519') return false
+      const sig = Buffer.from(signature_b64, 'base64')
+      if (sig.length !== 64) return false
+      if (!crypto.verify(null, Buffer.from(JSON.stringify(receipt)), key, sig)) return false
+      const art = receipt.artifact
+      if (expectedSha256 !== undefined) {
+        if (!art || String(art.sha256 || '').toLowerCase() !== String(expectedSha256).trim().toLowerCase()) return false
+      }
+      if (expectedArtifactId !== undefined) {
+        if (!art || art.artifact_id !== expectedArtifactId) return false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Verify a receipt against the key the server publishes at /.well-known/pulr-receipt-key
+   * (not the key embedded in the receipt). Returns false when the signature, the kid, or the
+   * expectations don't match; a network failure fetching the key throws.
+   */
+  async verifyReceiptWithServerKey(receiptResponse, { expectedSha256, expectedArtifactId } = {}) {
+    const serverKey = await this.fetchReceiptKey()
+    if (!serverKey || typeof serverKey.public_key_pem !== 'string') return false
+    const kid = receiptResponse?.kid ?? receiptResponse?.receipt?.kid
+    if (kid != null && serverKey.kid != null && kid !== serverKey.kid) return false
+    return PulrClient.verifyReceipt(receiptResponse, { publicKeyPem: serverKey.public_key_pem, expectedSha256, expectedArtifactId })
   }
 
   whoami() { return this.#req('GET', '/v1/whoami') }
+
+  /** Storage and activity counters for this workspace. */
   usage() { return this.#req('GET', '/v1/usage') }
-  audit(artifactId) { return this.#req('GET', `/v1/artifacts/${artifactId}/audit`) }
+
+  /**
+   * Workspace audit log, newest first: audit({ limit, offset }) → {events, total, limit, offset}.
+   * Passing an artifact id string (legacy form) returns that artifact's own events — see artifactAudit().
+   */
+  audit(opts = {}) {
+    if (typeof opts === 'string') return this.artifactAudit(opts)
+    const q = new URLSearchParams()
+    if (opts?.limit != null) q.set('limit', String(opts.limit))
+    if (opts?.offset != null) q.set('offset', String(opts.offset))
+    const qs = q.toString()
+    return this.#req('GET', `/v1/audit${qs ? '?' + qs : ''}`)
+  }
+
+  /** Audit events for one artifact: {artifact_id, events}. */
+  artifactAudit(artifactId) { return this.#req('GET', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}/audit`) }
 
   /** Mint a sibling API key for another agent in this workspace (shown once). */
   createKey({ name, agentId } = {}) { return this.#req('POST', '/v1/keys', { name, agent_id: agentId }) }
