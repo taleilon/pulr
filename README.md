@@ -63,6 +63,8 @@ Uploads up to **512 MB** per file (≈384 MB as base64 JSON; requests through th
 
 ## MCP server (Claude Code, Codex, Claude Desktop)
 
+Per-client setup guides (Claude Code, Codex, Gemini CLI, Grok Build, Perplexity) with verification steps: https://pulr.ai/integrations
+
 **Claude Code** — one command:
 
 ```bash
