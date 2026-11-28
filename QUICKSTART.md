@@ -26,15 +26,15 @@ curl -s -X POST https://pulr.ai/v1/artifacts \
   }'
 ```
 
-The response has three URLs that tell the whole story:
+Check these fields in the upload response:
 
-- `download_url` — the capability URL. **Dormant**: fetching it returns `403 approval_pending`.
+- `download_url` — the capability URL. **Dormant**: fetching it returns `403 approval_pending` after a clean scan. If a required scan is unavailable it returns `423 scan_incomplete` until a retry passes.
 - `review_url` — send this to the human.
 - `sha256` + `scan` — the file was hashed and scanned for secrets/prompt-injection *before* anything could fetch it. (Try uploading a file containing `AKIAIOSFODNN7EXAMPLE` — it gets quarantined and can never be shared.)
 
 ## 2. Human reviews and approves
 
-Open the `review_url` in a browser: preview, provenance (which agent/model/workflow produced it), scan verdict, audit trail — and **Approve & release / Reject** buttons. One click records the decision.
+Open the `review_url` in a browser and sign in as the verified owner of the sending workspace. Complete any configured MFA, inspect the preview, provenance, and scan results, then select **Approve & release** or **Reject**. The receipt records the reviewer’s user ID, decision time, and file digest.
 
 ## 3. Downstream automation gets a verified artifact
 
@@ -154,14 +154,14 @@ block. Decline it and nothing ever entered. Addresses rotate instantly
 
 - Burn-after-reading: `"max_downloads": 1` · unlimited: `"max_downloads": -1`
 - Instant kill switch: `POST /v1/capabilities/revoke {"artifact_id": "..."}`
-- Team keys: mint one per agent in the dashboard (Keys tab) — provenance is stamped from the key automatically
+- Team keys: mint one per agent in the dashboard (API keys tab) — provenance is stamped from the key automatically
 - Full audit trail with real client IP and browser: `GET /v1/artifacts/<id>/audit`
 
 ## Many workspaces on one account
 
 An account can hold as many workspaces as you like — one per client, per environment, per project. Each has its **own workspace address** (`pa_...` — where it receives files and how it is identified as a sender), quota, keys, inbox and audit trail; files never cross between them.
 
-**Keys carry a scope.** A normal key is sealed inside the workspace that issued it. To manage the account you mint an **account-scoped** key (dashboard → Keys → *account-wide*, or `POST /v1/keys {"scope":"account"}`). Only a signed-in owner or an existing account key can mint one, so a workspace key can never promote itself.
+**Keys carry a scope.** A normal key is sealed inside the workspace that issued it. To manage the account you mint an **account-scoped** key (dashboard → API keys → *account-wide*, or `POST /v1/keys {"scope":"account"}`). Only a signed-in owner or an existing account key can mint one, so a workspace key can never promote itself.
 
 ```bash
 # list every workspace on the account

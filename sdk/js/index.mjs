@@ -16,6 +16,8 @@ const inferMime = (filename, fallback = 'application/octet-stream') =>
   MIME_BY_EXT[path.extname(filename || '').toLowerCase()] || fallback
 
 const ID = {
+  email: { re: /^em_[a-f0-9]{32}$/, example: 'em_ followed by 32 hex characters' },
+  draft: { re: /^dr_[a-f0-9]{32}$/, example: 'dr_ followed by 32 hex characters' },
   artifact: { re: /^art_[A-Z0-9]+$/i, example: 'art_…' },
   offer: { re: /^off_[A-Za-z0-9]+$/, example: 'off_…' },
   workspace: { re: /^ws_[A-Za-z0-9]+$/, example: 'ws_…' },
@@ -141,6 +143,56 @@ export class PulrClient {
     return data
   }
 
+  /** Email inbox: address, this key's permissions, the owner's sending policy, custom domains. */
+  mailSettings() { return this.#req('GET', '/v1/mailbox') }
+  /** Open this workspace's email inbox; the calling key can then read, draft and manage it. */
+  mailEnable({ localPart } = {}) { return this.#req('POST', '/v1/mailbox', { enable: true, ...(localPart ? { local_part: localPart } : {}) }) }
+  /** List mail. With `since` (the previous `cursor`) and `wait` (≤ 25 s) the call waits for new mail. */
+  mailList({ limit = 50, offset = 0, since, wait, threadId } = {}) {
+    const q = { limit, offset }
+    if (since) q.since = since
+    if (wait) q.wait = Math.min(25, wait)
+    if (threadId) q.thread_id = threadId
+    return this.#req('GET', '/v1/email/messages?' + new URLSearchParams(q))
+  }
+  /** Wait for new mail, calling `onMessage` for each; returns the last cursor when `signal` aborts. */
+  async mailWatch(onMessage, { since = new Date().toISOString(), signal } = {}) {
+    let cursor = since
+    while (!signal?.aborted) {
+      const page = await this.mailList({ since: cursor, wait: 25, limit: 100 })
+      for (const m of page.messages) await onMessage(m)
+      if (page.cursor) cursor = page.cursor
+    }
+    return cursor
+  }
+  mailRead(messageId) { return this.#req('GET', '/v1/email/messages/' + seg('email', messageId, 'messageId')) }
+  mailStatus() { return this.#req('GET', '/v1/email/drafts') }
+  /** Reply to a message. `submit: true` freezes it for sending (sent at once if the owner's policy allows). */
+  async mailDraftReply({ messageId, text, html, artifactIds, fileDelivery, submit = false }) {
+    const saved = await this.#req('POST', '/v1/email/drafts', { message_id: requireId('email', messageId, 'messageId'), text, html, artifact_ids: artifactIds, file_delivery: fileDelivery })
+    return submit ? this.mailRequestApproval(saved.draft.id, saved.draft.revision) : saved
+  }
+  /** Write a new email (to + cc ≤ 10). Files go as links, or as attachments with fileDelivery: 'attach'. */
+  async mailCompose({ to, cc, subject, text, html, artifactIds, fileDelivery, submit = false }) {
+    const saved = await this.#req('POST', '/v1/email/drafts', { to, cc, subject, text, html, artifact_ids: artifactIds, file_delivery: fileDelivery })
+    return submit ? this.mailRequestApproval(saved.draft.id, saved.draft.revision) : saved
+  }
+  /** Edit a draft (fields left out keep their value) and reset its approval. */
+  mailUpdateDraft(draftId, { revision, text, html, to, cc, subject, artifactIds, fileDelivery }) { return this.#req('PUT', '/v1/email/drafts/' + seg('draft', draftId, 'draftId'), { revision, text, html, to, cc, subject, artifact_ids: artifactIds, file_delivery: fileDelivery }) }
+  /** Custom email domains (needs the "manage" email permission). */
+  mailAddDomain(domain) { return this.#req('POST', '/v1/mailbox/domains', { domain }) }
+  mailCheckDomain(domain) { return this.#req('POST', '/v1/mailbox/domains/' + encodeURIComponent(domain) + '/check', {}) }
+  mailRemoveDomain(domain) { return this.#req('DELETE', '/v1/mailbox/domains/' + encodeURIComponent(domain)) }
+  mailRequestApproval(draftId, revision) { return this.#req('POST', '/v1/email/drafts/' + seg('draft', draftId, 'draftId') + '/request-approval', { revision }) }
+  async downloadMailAttachment(messageId, attachmentId) {
+    const { message } = await this.mailRead(messageId)
+    const attachment = message.attachments.find(a => a.id === attachmentId)
+    if (!attachment || !/^att_\d+$/.test(attachmentId)) throw new Error('email attachment not found')
+    const bytes = await this.#req('GET', '/v1/email/messages/' + seg('email', messageId, 'messageId') + '/attachments/' + attachmentId, undefined, { raw: true })
+    if (crypto.createHash('sha256').update(bytes).digest('hex') !== attachment.sha256) throw new Error('email attachment digest mismatch')
+    return { bytes, sha256: attachment.sha256, filename: attachment.filename, mimeType: attachment.mime_type }
+  }
+
   async #materialize(opts, who) {
     let contentBase64 = opts.contentBase64
     let filename = opts.filename
@@ -228,7 +280,7 @@ export class PulrClient {
 
   /**
    * Sealed handoff: send a file to another workspace by its pa_ address.
-   * No download link ever exists — the recipient reviews and accepts it.
+   * The handoff issues no download link — the recipient reviews and accepts it.
    * Options: to (required), content|contentBase64|filePath, filename, mimeType, message.
    */
   async send(opts = {}) {

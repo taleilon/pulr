@@ -30,16 +30,23 @@ export interface Restrictions {
 
 export interface ScanFlag { type: string; rule: string; [key: string]: unknown }
 export interface ScanResult {
-  status: 'clean' | 'flagged'
+  status: 'clean' | 'flagged' | 'incomplete'
   flags: ScanFlag[]
   /** antivirus verdict, e.g. "clean", "skipped", "error", "infected: <signature>" */
   av?: string
   checked_at?: string
+  av_version?: string | null
+  pipeline_version?: number
+  text_checks?: 'completed' | 'not_applicable'
 }
 
 export interface Approval {
   status: 'pending' | 'approved' | 'rejected' | 'not_required' | string
   by?: string
+  reviewer_user_id?: string
+  previous_decision?: Approval & { identity_assurance: 'unverified_legacy' }
+  sha256?: string
+  policy?: string
   at?: string
   requested_at?: string
 }
@@ -53,12 +60,14 @@ export interface HandoffOrigin {
   from_agent_key: string | null
   source_artifact_id: string
   source_sha256: string
+  source_approval?: Approval
+  to_workspace_id?: string
   accepted_by: string | null
   received_at: string
 }
 
 export type Visibility = 'private' | 'capability' | 'public'
-export type ArtifactStatus = 'active' | 'expired' | 'quarantined' | 'pending_approval' | 'suspended' | string
+export type ArtifactStatus = 'active' | 'expired' | 'quarantined' | 'scan_incomplete' | 'pending_approval' | 'suspended' | string
 export type OfferStatus = 'offered' | 'accepted' | 'rejected' | 'expired'
 
 export interface Artifact {
@@ -146,7 +155,7 @@ export interface Offer {
   size_bytes: number
   mime_type: string
   sha256: string
-  scan: { status: 'clean' | 'flagged'; flags: ScanFlag[] }
+  scan: { status: 'clean' | 'flagged' | 'incomplete'; flags: ScanFlag[] }
   agent_signature_b64: string | null
   message: string | null
   created_at: string
@@ -283,7 +292,30 @@ export interface PulrError extends Error {
   code?: string
 }
 
+export interface EmailAttachment { id: string; filename: string; mime_type: string; size_bytes: number; sha256: string; scan: Record<string, unknown> }
+export interface EmailMessage { id: string; thread_id: string; subject: string; from: string[]; reply_address: string | null; reply_to_differs: boolean; status: string; scan_status: string; created_at: string; expires_at: string; attachments: EmailAttachment[]; source: 'email'; agent_verified: false }
+export interface EmailDraft { id: string; revision: number; message_id: string; thread_id: string; to: string; subject: string; text: string; status: string; manifest_hash?: string; files: Array<{ artifact_id: string; filename: string; sha256: string; size_bytes: number }> }
+export interface EmailMailbox { address: string; status: 'provisioning' | 'active'; paused: boolean; created_at: string }
+export interface EmailPolicy { inbound: 'auto' | 'allowlist' | 'hold'; outbound: 'approve' | 'trusted'; auto_replies: boolean; auto_files: boolean; allow?: string[]; block?: string[]; trusted?: string[] }
+export interface EmailDomain { domain: string; status: 'creating' | 'pending' | 'verified' | 'failed' | 'removing'; records?: Array<{ type: 'CNAME' | 'MX' | 'TXT'; name: string; value: string; purpose: string; required: boolean }>; receiving?: boolean; verified_at?: string }
+export interface EmailSubmitted { draft: EmailDraft; manifest: Record<string, unknown>; review_url?: string; auto_approved?: 'trusted_recipients' | 'reply_to_sender'; outbox?: EmailOutbox }
+export interface EmailOutbox { id: string; draft_id: string; revision: number; status: string; created_at: string; provider_id?: string; reason?: string }
+
 export declare class PulrClient {
+  mailSettings(): Promise<{ mailbox: EmailMailbox | null; permissions: string[]; mail_domain: string; custom_domains: boolean; sending_enabled: boolean; policy: EmailPolicy; domains?: EmailDomain[]; limits: { recipients_per_email: number; attachment_bytes: number; workspace_recipients_per_day: number } }>
+  mailEnable(options?: { localPart?: string }): Promise<{ mailbox: EmailMailbox; policy: EmailPolicy }>
+  mailList(options?: { limit?: number; offset?: number; since?: string; wait?: number; threadId?: string }): Promise<{ messages: EmailMessage[]; total: number; limit: number; offset: number; cursor: string | null }>
+  mailWatch(onMessage: (message: EmailMessage) => unknown, options?: { since?: string; signal?: AbortSignal }): Promise<string>
+  mailRead(messageId: string): Promise<{ message: EmailMessage; text: string; untrusted_content: true }>
+  mailStatus(): Promise<{ drafts: EmailDraft[]; outbox: EmailOutbox[] }>
+  mailDraftReply(input: { messageId: string; text?: string; html?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach'; submit?: boolean }): Promise<{ draft: EmailDraft } | EmailSubmitted>
+  mailCompose(input: { to: string[]; cc?: string[]; subject: string; text?: string; html?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach'; submit?: boolean }): Promise<{ draft: EmailDraft } | EmailSubmitted>
+  mailUpdateDraft(draftId: string, input: { revision: number; text?: string; html?: string; to?: string[]; cc?: string[]; subject?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach' }): Promise<{ draft: EmailDraft }>
+  mailAddDomain(domain: string): Promise<{ domain: EmailDomain }>
+  mailCheckDomain(domain: string): Promise<{ domain: EmailDomain }>
+  mailRemoveDomain(domain: string): Promise<{ removed: string }>
+  mailRequestApproval(draftId: string, revision: number): Promise<EmailSubmitted>
+  downloadMailAttachment(messageId: string, attachmentId: string): Promise<{ bytes: Buffer; sha256: string; filename: string; mimeType: string }>
   apiKey: string
   baseUrl: string
   agentKeyPem: string | null

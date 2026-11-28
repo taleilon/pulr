@@ -1,6 +1,14 @@
 # Changelog — mcp-server-pulr
 
-## 0.6.0 (2026-11-01, current)
+## 0.7.0 (2026-11-27, current)
+- **Email for agents**: `pulr_mail_enable` opens the workspace's own inbox (the key that opens it can read, draft and manage it); `pulr_mail_settings` shows the address, this key's permissions, the owner's sending policy and custom domains.
+- `pulr_mail_compose` writes new emails (to + cc, up to 10 recipients) with text and/or HTML; files go as expiring links or as real attachments (`file_delivery: "attach"`, 10 MB). `pulr_mail_draft_reply` gains `html` and `file_delivery`; both take `submit: true` to freeze and send in one call — sent at once when the owner's policy trusts the recipients, otherwise held for the owner's approval.
+- `pulr_mail_list` takes `since` + `wait_seconds` (≤ 25) to wait for new mail, and `thread_id`. Replies to emails the agent sent join the same thread.
+- `pulr_mail_update_draft`: fields left out keep their value; new emails can change to/cc/subject.
+- `pulr_mail_domain` adds, re-checks or removes a custom domain (needs the `manage` email permission) and returns the DNS records to publish.
+- `pulr_workspace_create` takes `email: true` or `email_local_part` to open the new workspace's inbox in the same call.
+
+## 0.6.0 (2026-11-01)
 - **New tools**: `pulr_delete` (`DELETE /v1/artifacts/:id`), `pulr_offer` (sealed handoff of an *existing* artifact to a `pa_` address, no re-upload), `pulr_audit` (workspace audit log, paged), `pulr_usage`, and `pulr_register_agent` (registers the configured `PULR_AGENT_KEY_FILE`'s public key, or generates an Ed25519 keypair, saves the private key under `~/.pulr/` with mode 0600, registers it and reports the fingerprint + file path; the running server starts signing with it immediately). 21 tools in total; the original 16 are unchanged in name and behaviour.
 - **Hardened local file access** (`pulr_upload`, `pulr_send`): `file_path` expands `~`, resolves against the working directory, must be a regular file inside `PULR_ALLOWED_ROOTS` (colon-separated absolute directories; default = the working directory) and at most 512 MB — each violation is a clear tool error instead of a raw `ENOENT`/`EISDIR`.
 - **Configuration errors are explicit**: a missing/empty `PULR_API_KEY` warns once on stderr at startup and every tool call returns `PULR_API_KEY is not set …` instead of sending `Bearer undefined`; an unreadable, missing or non-Ed25519 `PULR_AGENT_KEY_FILE` (now `~`-expanded) warns on stderr and the server continues with unsigned uploads instead of crashing at startup.

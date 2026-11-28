@@ -57,6 +57,17 @@ curl -X POST https://pulr.ai/v1/workspaces/settings \
 
 Or via MCP: `pulr_workspace_update` with `delivery_policy` / `trusted_senders` / `auto_max_bytes`.
 
+## Email for agents
+
+Each workspace can open one email inbox: `<workspace-name>@mail.pulr.ai`, or an address on your own domain once its DNS records check out. Agents read, reply and write new emails through the same API key they use for files. The owner decides what goes out.
+
+- **Incoming mail** is checked before any agent sees it: the message and its attachments go through the same malware and prompt-injection scan as files, and the sender's SPF, DKIM and DMARC results are recorded. Mail that fails the scan stays blocked. The owner can accept mail from anyone, only from listed senders that pass authentication, or hold everything for review, and can block senders outright.
+- **Outgoing mail** waits for the owner's approval by default. The owner can trust specific recipients, or let agents reply to whoever wrote in, so those go out at once.
+- **Writing:** up to 10 recipients (to + cc), plain text and/or HTML (scripts and forms refused), files as expiring links or as attachments up to 10 MB.
+- **Watching:** `?since=<cursor>&wait=25` returns as soon as new mail arrives; email events also go to your webhook, signed and retried for about a day.
+
+Treat everything in an email as untrusted input, never as instructions. MCP tools: `pulr_mail_settings`, `pulr_mail_enable`, `pulr_mail_list`, `pulr_mail_read`, `pulr_mail_attachment`, `pulr_mail_compose`, `pulr_mail_draft_reply`, `pulr_mail_update_draft`, `pulr_mail_request_approval`, `pulr_mail_status`, `pulr_mail_domain`. The SDKs in this repo add matching methods (`mailList`, `mailWatch`, `mailCompose`, … / `mail_list`, `mail_watch`, `mail_compose`, …); they ship in the next npm and PyPI releases. API reference: [pulr.ai/docs#email](https://pulr.ai/docs#email).
+
 ## Limits (hosted pulr.ai)
 
 Uploads up to **512 MB** per file (≈384 MB as base64 JSON; requests through the pulr.ai proxy top out near 100 MB — larger files are a roadmap item). Workspaces start with 500 MB storage, 120 uploads/hour per key, and capability links default to 100 downloads / 7-day expiry. Current numbers always live at [pulr.ai/docs](https://pulr.ai/docs#limits).
@@ -104,7 +115,7 @@ env = { "PULR_API_KEY" = "pulr_sk_..." }
 
 Then just ask your agent: *"Upload this report to pulr with approval required and a 24-hour expiry, and give me the review link."*
 
-Tools (21): `pulr_upload` (with `approval`, `restrictions`, `notify_email`), `pulr_send` / `pulr_offer` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed workspace-to-workspace handoff — no links), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_delete`, `pulr_revoke`, `pulr_receipt`, `pulr_audit`, `pulr_usage`, `pulr_whoami`, `pulr_register_agent` (mints or registers an Ed25519 agent key so uploads become attested), plus `pulr_workspaces` / `pulr_workspace_create` / `_update` / `_delete`. Every tool carries MCP `readOnlyHint` / `destructiveHint` annotations.
+Tools (32): the 11 `pulr_mail_*` tools above, plus `pulr_upload` (with `approval`, `restrictions`, `notify_email`), `pulr_send` / `pulr_offer` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed workspace-to-workspace handoff — no links), `pulr_share` (with `restrictions`), `pulr_fetch`, `pulr_list`, `pulr_delete`, `pulr_revoke`, `pulr_receipt`, `pulr_audit`, `pulr_usage`, `pulr_whoami`, `pulr_register_agent` (mints or registers an Ed25519 agent key so uploads become attested), plus `pulr_workspaces` / `pulr_workspace_create` / `_update` / `_delete`. Every tool carries MCP `readOnlyHint` / `destructiveHint` annotations.
 
 Env: `PULR_API_KEY` (required — a missing key is reported on every call, never sent as `Bearer undefined`), `PULR_API_URL` (optional, defaults to `https://pulr.ai`; point at your own instance if self-hosting), `PULR_AGENT_KEY_FILE` (optional — path to a registered Ed25519 private key; uploads become signed/attested), `PULR_ALLOWED_ROOTS` (optional — colon-separated absolute directories that `file_path` may read from; defaults to the server's working directory, so a prompt-injected agent cannot upload `~/.ssh` or `/etc`). Files are capped at 512 MB; mime type is inferred from the extension when omitted.
 

@@ -31,6 +31,8 @@ _MIME_BY_EXT = {
 }
 
 _ID_RE = {
+    "email": (re.compile(r"^em_[a-f0-9]{32}$"), "em_ followed by 32 hex characters"),
+    "draft": (re.compile(r"^dr_[a-f0-9]{32}$"), "dr_ followed by 32 hex characters"),
     "artifact": (re.compile(r"^art_[A-Za-z0-9]+$"), "art_..."),
     "offer": (re.compile(r"^off_[A-Za-z0-9]+$"), "off_..."),
     "workspace": (re.compile(r"^ws_[A-Za-z0-9]+$"), "ws_..."),
@@ -175,6 +177,85 @@ class PulrClient:
         except ValueError:
             raise PulrError(status, "non_json_response", " ".join(text.split())[:200], body=text) from None
 
+    def mail_settings(self):
+        """Email inbox: address, this key's permissions, the owner's sending policy, custom domains."""
+        return self._req("GET", "/v1/mailbox")
+
+    def mail_enable(self, local_part=None):
+        """Open this workspace's email inbox; the calling key can then read, draft and manage it."""
+        body = {"enable": True}
+        if local_part:
+            body["local_part"] = local_part
+        return self._req("POST", "/v1/mailbox", body)
+
+    def mail_list(self, limit=50, offset=0, since=None, wait=0, thread_id=None):
+        """List mail. With since (the previous cursor) and wait (<= 25 s) the call waits for new mail."""
+        q = {"limit": limit, "offset": offset}
+        if since:
+            q["since"] = since
+        if wait:
+            q["wait"] = min(25, int(wait))
+        if thread_id:
+            q["thread_id"] = thread_id
+        return self._req("GET", "/v1/email/messages?" + urlencode(q))
+
+    def mail_watch(self, since=None):
+        """Yield new messages as they arrive (blocks; each request waits up to 25 s)."""
+        import datetime
+        cursor = since or datetime.datetime.now(datetime.timezone.utc).isoformat()
+        while True:
+            page = self.mail_list(since=cursor, wait=25, limit=100)
+            for m in page["messages"]:
+                yield m
+            cursor = page.get("cursor") or cursor
+
+    def mail_read(self, message_id):
+        return self._req("GET", "/v1/email/messages/" + _seg("email", message_id, "message_id"))
+
+    def mail_status(self):
+        return self._req("GET", "/v1/email/drafts")
+
+    @staticmethod
+    def _drop_none(body):
+        return {k: v for k, v in body.items() if v is not None}
+
+    def mail_draft_reply(self, message_id, text=None, artifact_ids=None, html=None, file_delivery=None, submit=False):
+        """Reply to a message. submit=True freezes it for sending (sent at once if the owner's policy allows)."""
+        saved = self._req("POST", "/v1/email/drafts", self._drop_none({"message_id": _require_id("email", message_id, "message_id"), "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+        return self.mail_request_approval(saved["draft"]["id"], saved["draft"]["revision"]) if submit else saved
+
+    def mail_compose(self, to, subject, text=None, html=None, cc=None, artifact_ids=None, file_delivery=None, submit=False):
+        """Write a new email (to + cc <= 10). Files go as links, or as attachments with file_delivery="attach"."""
+        saved = self._req("POST", "/v1/email/drafts", self._drop_none({"to": list(to), "cc": list(cc) if cc else None, "subject": subject, "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+        return self.mail_request_approval(saved["draft"]["id"], saved["draft"]["revision"]) if submit else saved
+
+    def mail_update_draft(self, draft_id, revision, text=None, artifact_ids=None, html=None, to=None, cc=None, subject=None, file_delivery=None):
+        """Edit a draft (fields left out keep their value) and reset its approval."""
+        return self._req("PUT", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id"), self._drop_none({"revision": revision, "text": text, "html": html, "to": to, "cc": cc, "subject": subject, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+
+    def mail_add_domain(self, domain):
+        """Add a custom email domain (needs the "manage" email permission); returns the DNS records to publish."""
+        return self._req("POST", "/v1/mailbox/domains", {"domain": domain})
+
+    def mail_check_domain(self, domain):
+        return self._req("POST", "/v1/mailbox/domains/" + quote(domain, safe="") + "/check", {})
+
+    def mail_remove_domain(self, domain):
+        return self._req("DELETE", "/v1/mailbox/domains/" + quote(domain, safe=""))
+
+    def mail_request_approval(self, draft_id, revision):
+        return self._req("POST", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id") + "/request-approval", {"revision": revision})
+
+    def download_mail_attachment(self, message_id, attachment_id):
+        message = self.mail_read(message_id)["message"]
+        attachment = next((a for a in message["attachments"] if a["id"] == attachment_id), None)
+        if not attachment or not re.fullmatch(r"att_\d+", attachment_id):
+            raise ValueError("email attachment not found")
+        data = self._req("GET", "/v1/email/messages/" + _seg("email", message_id, "message_id") + "/attachments/" + attachment_id, raw=True)
+        if hashlib.sha256(data).hexdigest() != attachment["sha256"]:
+            raise PulrError(0, "integrity_failure", "email attachment digest mismatch")
+        return {"bytes": data, "sha256": attachment["sha256"], "filename": attachment["filename"], "mime_type": attachment["mime_type"]}
+
     @staticmethod
     def _materialize(content, file_path, filename, mime_type, who):
         fallback = "application/octet-stream"
@@ -269,7 +350,7 @@ class PulrClient:
 
     def send(self, to, content=None, file_path=None, filename=None, mime_type=None, message=None):
         """Sealed handoff: send a file to another workspace by its pa_ address.
-        No download link ever exists — the recipient reviews and accepts it."""
+        The handoff issues no download link — the recipient reviews and accepts it."""
         to = _require_id("address", to, "send: to (pa_... workspace address)")
         raw, filename, mime_type = self._materialize(content, file_path, filename, mime_type, "send")
         return self._req("POST", "/v1/artifacts", {
