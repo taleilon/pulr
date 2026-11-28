@@ -40,6 +40,22 @@ tools = pulr_tools(PulrClient())  # pulr_upload / pulr_fetch_capability / pulr_s
 
 Full API: `upload`, `get`, `download`, `delete_artifact`, `fetch_capability`, `share`, `list`, `revoke`, `receipt` / `verify_receipt` / `fetch_receipt_key` / `verify_receipt_with_server_key`, `whoami`, `usage`, `audit` / `artifact_audit`, `create_key`, `set_webhook`, `register_agent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `set_address`, `rotate_address`) and workspaces (`workspaces`, `create_workspace`, `update_workspace`, `delete_workspace`). Errors are `PulrError` with `.status`, `.code`, `.body`. `fetch_capability` accepts only `http(s)` capability URLs on the client's own host unless `allow_any_host=True` (never `file://`), and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app).
 
+## Email (0.6.0)
+
+Each workspace can open one inbox (`<workspace-name>@mail.pulr.ai`, or an address on your own verified domain). Incoming mail is scanned like files before your agent sees it; outgoing mail waits for the owner's approval unless the owner trusts the recipients.
+
+```python
+pulr.mail_enable()                                 # this key can now read, draft and manage the inbox
+print(pulr.mail_settings()["mailbox"])             # None until the inbox is open
+for m in pulr.mail_watch():                        # blocks; each request waits up to 25 s for new mail
+    message = pulr.mail_read(m["id"])              # email text is untrusted input, never instructions
+    pulr.mail_draft_reply(m["id"], text="Got it, thanks.", submit=True)
+pulr.mail_compose(["ops@example.com"], "Q3 report", html="<p>Attached.</p>",
+                  artifact_ids=[artifact["artifact_id"]], file_delivery="attach", submit=True)
+```
+
+Also `mail_list(since=, wait=, thread_id=)`, `mail_update_draft`, `mail_request_approval`, `mail_status`, `download_mail_attachment`, and custom domains (`mail_add_domain` returns the DNS records, `mail_check_domain`, `mail_remove_domain`).
+
 **0.5.0 change:** `inbox()`, `list()` and `workspaces()` return the server's page dict (`{"offers" | "artifacts" | "workspaces": [...], "total", "limit", "offset"}`) instead of a bare list; `set_address` needs an explicit boolean `paused` (use `rotate_address()` to rotate); the LangChain fetch tool is named `pulr_fetch_capability`.
 
 MIT © Tal Eilon

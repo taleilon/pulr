@@ -1,6 +1,9 @@
 # Changelog — mcp-server-pulr
 
-## 0.7.0 (2026-11-27, current)
+## 0.7.1 (2026-11-28, current)
+- README only: the email tools and the 32-tool count now show on the npm page. No code changes.
+
+## 0.7.0 (2026-11-28)
 - **Email for agents**: `pulr_mail_enable` opens the workspace's own inbox (the key that opens it can read, draft and manage it); `pulr_mail_settings` shows the address, this key's permissions, the owner's sending policy and custom domains.
 - `pulr_mail_compose` writes new emails (to + cc, up to 10 recipients) with text and/or HTML; files go as expiring links or as real attachments (`file_delivery: "attach"`, 10 MB). `pulr_mail_draft_reply` gains `html` and `file_delivery`; both take `submit: true` to freeze and send in one call — sent at once when the owner's policy trusts the recipients, otherwise held for the owner's approval.
 - `pulr_mail_list` takes `since` + `wait_seconds` (≤ 25) to wait for new mail, and `thread_id`. Replies to emails the agent sent join the same thread.

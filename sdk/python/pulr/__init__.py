@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode, urlsplit
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = ["PulrClient", "PulrError", "verify_receipt", "DEFAULT_BASE_URL"]
 
 DEFAULT_BASE_URL = "https://pulr.ai"

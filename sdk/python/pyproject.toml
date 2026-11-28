@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pulr-sdk"
-version = "0.5.0"
+version = "0.6.0"
 description = "Official Python SDK for pulr.ai — secure file exchange for AI agents: upload, share, fetch, approve, and verify files with provenance, scanning, capability URLs, and signed receipts."
 readme = "README.md"
 license = "MIT"

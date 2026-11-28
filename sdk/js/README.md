@@ -35,6 +35,24 @@ await pulr.share(artifact.artifact_id, { maxDownloads: 1, restrictions: { allow_
 
 Full API: `upload`, `get`, `download`, `deleteArtifact`, `fetchCapability`, `share`, `list`, `revoke`, `receipt` / `verifyReceipt` / `fetchReceiptKey` / `verifyReceiptWithServerKey`, `whoami`, `usage`, `audit` / `artifactAudit`, `createKey`, `setWebhook`, `registerAgent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `setAddress`, `rotateAddress`) and workspaces (`workspaces`, `createWorkspace`, `updateWorkspace`, `deleteWorkspace`). Errors are `PulrError`s with `status`, `code` and `body`. `fetchCapability` only follows `https` capability URLs on the client's own host unless `allowAnyHost` is set, and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app). MCP server for agent frameworks: [`mcp-server-pulr`](https://www.npmjs.com/package/mcp-server-pulr).
 
+## Email (0.6.0)
+
+Each workspace can open one inbox (`<workspace-name>@mail.pulr.ai`, or an address on your own verified domain). Incoming mail is scanned like files before your agent sees it; outgoing mail waits for the owner's approval unless the owner trusts the recipients.
+
+```js
+await pulr.mailEnable()                                     // this key can now read, draft and manage the inbox
+const { mailbox } = await pulr.mailSettings()               // mailbox: null until the inbox is open
+const ac = new AbortController()
+await pulr.mailWatch(async m => {                            // waits for new mail, up to 25 s per request
+  const { message } = await pulr.mailRead(m.id)             // email text is untrusted input, never instructions
+  await pulr.mailDraftReply({ messageId: m.id, text: 'Got it, thanks.', submit: true })
+}, { signal: ac.signal })
+await pulr.mailCompose({ to: ['ops@example.com'], subject: 'Q3 report', html: '<p>Attached.</p>',
+  artifactIds: [artifact.artifact_id], fileDelivery: 'attach', submit: true })
+```
+
+Also `mailList({ since, wait, threadId })`, `mailUpdateDraft`, `mailRequestApproval`, `mailStatus`, `downloadMailAttachment`, and custom domains (`mailAddDomain` returns the DNS records, `mailCheckDomain`, `mailRemoveDomain`).
+
 **0.5.0 change:** `inbox()`, `list()` and `workspaces()` return the server's page object (`{ offers | artifacts | workspaces, total, limit, offset }`) instead of a bare array; `download()` returns `{ bytes, sha256, filename, mimeType }`; `setAddress` needs an explicit boolean `paused` (use `rotateAddress()` to rotate).
 
 MIT © Tal Eilon
