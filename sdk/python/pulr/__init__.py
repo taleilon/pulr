@@ -9,15 +9,17 @@ Environment: PULR_API_KEY (api key), PULR_API_URL (base URL, default https://pul
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode, urlsplit
 
-__version__ = "0.6.0"
-__all__ = ["PulrClient", "PulrError", "verify_receipt", "DEFAULT_BASE_URL"]
+__version__ = "0.8.0"
+__all__ = ["PulrClient", "PulrError", "verify_receipt", "verify_webhook", "DEFAULT_BASE_URL"]
 
 DEFAULT_BASE_URL = "https://pulr.ai"
 
@@ -37,8 +39,36 @@ _ID_RE = {
     "offer": (re.compile(r"^off_[A-Za-z0-9]+$"), "off_..."),
     "workspace": (re.compile(r"^ws_[A-Za-z0-9]+$"), "ws_..."),
     "address": (re.compile(r"^pa_[a-f0-9]{32}$"), "pa_ followed by 32 hex characters"),
+    "webhook": (re.compile(r"^wh_[a-f0-9]{8,40}$"), "wh_..."),
+    "thread": (re.compile(r"^(?:em|dr)_[a-f0-9]{32}$"), "the thread_id of an email (em_... or dr_...)"),
+    "delivery": (re.compile(r"^msg_[a-f0-9]{8,40}$"), "msg_..."),
+    "folder": (re.compile(r"^fld_[a-f0-9]{16}$"), "fld_ followed by 16 hex characters"),
 }
 _CAP_PATH_RE = re.compile(r"^/a/cap_[A-Za-z0-9_-]+$")
+
+
+def verify_webhook(secret, headers, payload, tolerance=300, now=None):
+    """Verify a webhook pulr sent you and return its parsed event ({"type", "created_at", "data"}).
+
+    secret is the endpoint's signing secret (whsec_...), headers the request's headers (any mapping; names are
+    matched without regard to case) and payload the RAW request body (bytes or str), not a re-serialized
+    object. Raises ValueError when the signature does not match or the timestamp is more than `tolerance`
+    seconds old."""
+    lowered = {str(k).lower(): v for k, v in dict(headers).items()}
+    pick = lambda name: str(lowered.get("webhook-" + name) or lowered.get("svix-" + name) or "")
+    msg_id, ts, given = pick("id"), pick("timestamp"), pick("signature")
+    if not isinstance(secret, str) or not secret:
+        raise ValueError("pulr webhook: no signing secret given")
+    if not msg_id or not ts.isdigit() or not given:
+        raise ValueError("pulr webhook: missing signature headers")
+    if abs((time.time() if now is None else now) - int(ts)) > tolerance:
+        raise ValueError("pulr webhook: timestamp outside the allowed window")
+    body = payload if isinstance(payload, (bytes, bytearray)) else str(payload).encode()
+    key = base64.b64decode(secret[len("whsec_"):] if secret.startswith("whsec_") else secret)
+    want = "v1," + base64.b64encode(hmac.new(key, f"{msg_id}.{ts}.".encode() + bytes(body), hashlib.sha256).digest()).decode()
+    if not any(hmac.compare_digest(want, g) for g in given.split(" ")):
+        raise ValueError("pulr webhook: signature does not match")
+    return json.loads(bytes(body).decode())
 
 
 def _require_id(kind, value, name):
@@ -122,6 +152,8 @@ class PulrError(Exception):
 
 
 class PulrClient:
+    _UNSET = object()  # "argument left out", where None has a meaning of its own
+
     def __init__(self, api_key=None, base_url=None, agent_key_pem=None, timeout=60):
         """api_key defaults to $PULR_API_KEY; base_url to $PULR_API_URL, then https://pulr.ai.
 
@@ -188,7 +220,7 @@ class PulrClient:
             body["local_part"] = local_part
         return self._req("POST", "/v1/mailbox", body)
 
-    def mail_list(self, limit=50, offset=0, since=None, wait=0, thread_id=None):
+    def mail_list(self, limit=50, offset=0, since=None, wait=0, thread_id=None, folder=None, query=None):
         """List mail. With since (the previous cursor) and wait (<= 25 s) the call waits for new mail."""
         q = {"limit": limit, "offset": offset}
         if since:
@@ -197,6 +229,10 @@ class PulrClient:
             q["wait"] = min(25, int(wait))
         if thread_id:
             q["thread_id"] = thread_id
+        if folder:
+            q["folder"] = folder
+        if query:
+            q["q"] = query
         return self._req("GET", "/v1/email/messages?" + urlencode(q))
 
     def mail_watch(self, since=None):
@@ -209,8 +245,9 @@ class PulrClient:
                 yield m
             cursor = page.get("cursor") or cursor
 
-    def mail_read(self, message_id):
-        return self._req("GET", "/v1/email/messages/" + _seg("email", message_id, "message_id"))
+    def mail_read(self, message_id, html=False):
+        """Plain text by default; html=True also returns the sanitized HTML version (None when the email has none)."""
+        return self._req("GET", "/v1/email/messages/" + _seg("email", message_id, "message_id") + ("?include=html" if html else ""))
 
     def mail_status(self):
         return self._req("GET", "/v1/email/drafts")
@@ -233,9 +270,13 @@ class PulrClient:
         """Edit a draft (fields left out keep their value) and reset its approval."""
         return self._req("PUT", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id"), self._drop_none({"revision": revision, "text": text, "html": html, "to": to, "cc": cc, "subject": subject, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
 
-    def mail_add_domain(self, domain):
-        """Add a custom email domain (needs the "manage" email permission); returns the DNS records to publish."""
-        return self._req("POST", "/v1/mailbox/domains", {"domain": domain})
+    def mail_add_domain(self, domain, return_path=None):
+        """Add a custom email domain (needs the "manage" email permission); returns the DNS records to publish.
+        return_path is one DNS label for the bounce subdomain (default "bounce"), e.g. "send" for send.<domain>."""
+        body = {"domain": domain}
+        if return_path:
+            body["return_path"] = return_path
+        return self._req("POST", "/v1/mailbox/domains", body)
 
     def mail_check_domain(self, domain):
         return self._req("POST", "/v1/mailbox/domains/" + quote(domain, safe="") + "/check", {})
@@ -278,9 +319,10 @@ class PulrClient:
     def upload(self, content=None, file_path=None, filename=None, mime_type=None,
                visibility="capability", expires_in="24h", max_downloads=None,
                approval=False, description=None, tags=None, provenance=None,
-               restrictions=None, recipient=None, notify=None):
+               restrictions=None, recipient=None, notify=None, folder=None):
         """Upload bytes/str/file. Returns the artifact dict (download_url, review_url, scan, ...).
-        mime_type is inferred from the filename extension when omitted."""
+        mime_type is inferred from the filename extension when omitted.
+        folder: fld_... id of one of this workspace's Pulr Drive folders to file the upload in."""
         raw, filename, mime_type = self._materialize(content, file_path, filename, mime_type, "upload")
         body = {
             "filename": filename,
@@ -299,6 +341,8 @@ class PulrClient:
         }
         if approval:
             body["approval"] = True
+        if folder is not None:
+            body["folder"] = _require_id("folder", folder, "upload: folder")
         return self._req("POST", "/v1/artifacts", body)
 
     def get(self, artifact_id):
@@ -348,25 +392,34 @@ class PulrClient:
 
     # -- sealed handoff (workspace addresses) --
 
-    def send(self, to, content=None, file_path=None, filename=None, mime_type=None, message=None):
+    def send(self, to, content=None, file_path=None, filename=None, mime_type=None, message=None, folder=None):
         """Sealed handoff: send a file to another workspace by its pa_ address.
-        The handoff issues no download link — the recipient reviews and accepts it."""
+        The handoff issues no download link — the recipient reviews and accepts it.
+        folder: fld_... id of a folder in the RECIPIENT's Drive; the offer is addressed to it and the
+        accepted copy lands there."""
         to = _require_id("address", to, "send: to (pa_... workspace address)")
         raw, filename, mime_type = self._materialize(content, file_path, filename, mime_type, "send")
-        return self._req("POST", "/v1/artifacts", {
+        body = {
             "filename": filename,
             "content_base64": base64.b64encode(raw).decode(),
             "signature": self._sign_manifest(raw),
             "mime_type": mime_type,
             "to": to,
             "message": message,
-        })
+        }
+        if folder is not None:
+            body["folder"] = _require_id("folder", folder, "send: folder")
+        return self._req("POST", "/v1/artifacts", body)
 
-    def offer(self, artifact_id, to, message=None):
-        """Offer an existing (outgoing) artifact to another workspace by its pa_ address — no re-upload."""
+    def offer(self, artifact_id, to, message=None, folder=None):
+        """Offer an existing (outgoing) artifact to another workspace by its pa_ address — no re-upload.
+        folder: fld_... id of a folder in the RECIPIENT's Drive, as in send()."""
         seg = _seg("artifact", artifact_id, "artifact_id")
         to = _require_id("address", to, "offer: to (pa_... workspace address)")
-        return self._req("POST", f"/v1/artifacts/{seg}/offer", {"to": to, "message": message})
+        body = {"to": to, "message": message}
+        if folder is not None:
+            body["folder"] = _require_id("folder", folder, "offer: folder")
+        return self._req("POST", f"/v1/artifacts/{seg}/offer", body)
 
     def inbox(self, status=None, limit=None, offset=None):
         """Offers made to this workspace via its address (default: awaiting acceptance).
@@ -377,9 +430,15 @@ class PulrClient:
         if offset is not None: q["offset"] = offset
         return self._req("GET", "/v1/inbox" + ("?" + urlencode(q) if q else ""))
 
-    def accept(self, offer_id):
-        """Accept an offered file (integrity-verified copy + signed handoff receipt)."""
-        return self._req("POST", f"/v1/inbox/{_seg('offer', offer_id, 'offer_id')}/accept", {})
+    def accept(self, offer_id, folder=_UNSET):
+        """Accept an offered file (integrity-verified copy + signed handoff receipt).
+        folder: fld_... id of one of your own folders to file the copy in, or None to keep it out of any
+        folder; leave it out to follow the folder the sender addressed (the offer's folder_id), if any."""
+        seg = _seg("offer", offer_id, "offer_id")
+        body = {}
+        if folder is not self._UNSET:
+            body["folder"] = None if folder is None else _require_id("folder", folder, "accept: folder")
+        return self._req("POST", f"/v1/inbox/{seg}/accept", body)
 
     def reject(self, offer_id):
         """Decline an offered file."""
@@ -411,15 +470,17 @@ class PulrClient:
             "recipient": recipient, "restrictions": restrictions, "notify": notify,
         })
 
-    def list(self, *, workspace_id=None, status=None, direction=None, tag=None, limit=None, offset=None):
+    def list(self, *, workspace_id=None, status=None, direction=None, tag=None, limit=None, offset=None, folder=None):
         """List files. Defaults to the key's own workspace; pass workspace_id to read a
         sibling workspace on the same account (needs an account-scoped key).
+        folder lists one folder (fld_... id), or "none" for files in no folder.
         Returns the server dict: {artifacts, total, limit, offset}."""
         q = {}
         if workspace_id: q["workspace"] = _require_id("workspace", workspace_id, "workspace_id")
         if status: q["status"] = status
         if direction: q["direction"] = direction
         if tag: q["tag"] = tag
+        if folder is not None: q["folder"] = "none" if folder == "none" else _require_id("folder", folder, "list: folder")
         if limit is not None: q["limit"] = limit
         if offset is not None: q["offset"] = offset
         return self._req("GET", "/v1/artifacts" + ("?" + urlencode(q) if q else ""))
@@ -427,6 +488,33 @@ class PulrClient:
     def delete_artifact(self, artifact_id):
         """Permanently delete an artifact; its capability URLs stop working immediately."""
         return self._req("DELETE", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}")
+
+    # ---- Pulr Drive folders: one level of named folders per workspace ----
+
+    def folders(self):
+        """This workspace's folders, each with its file count and size. Returns {folders: [...], limit}."""
+        return self._req("GET", "/v1/folders")
+
+    def create_folder(self, name):
+        """Create a folder. Names are 1-60 characters, without "/" or a backslash, and unique in the
+        workspace (case does not matter)."""
+        return self._req("POST", "/v1/folders", {"name": name})
+
+    def rename_folder(self, folder_id, name):
+        """Rename a folder."""
+        return self._req("PATCH", f"/v1/folders/{_seg('folder', folder_id, 'folder_id')}", {"name": name})
+
+    def delete_folder(self, folder_id):
+        """Delete a folder. Its files are never deleted: they go back to the Drive (no folder).
+        Returns {deleted, folder_id, files_moved}."""
+        return self._req("DELETE", f"/v1/folders/{_seg('folder', folder_id, 'folder_id')}")
+
+    def move(self, artifact_id, folder_id):
+        """File one of this workspace's files in a folder, or pass None to take it out of its folder.
+        Returns the artifact dict."""
+        seg = _seg("artifact", artifact_id, "artifact_id")
+        folder = None if folder_id is None else _require_id("folder", folder_id, "folder_id")
+        return self._req("POST", f"/v1/artifacts/{seg}/move", {"folder": folder})
 
     # ---- workspaces (account-scoped key required) ----
 
@@ -437,8 +525,6 @@ class PulrClient:
     def create_workspace(self, name, *, key_name=None, agent_id=None):
         """Create a workspace. Returns its id, receiving address and owner key (shown once)."""
         return self._req("POST", "/v1/account/workspaces", {"name": name, "key_name": key_name, "agent_id": agent_id})
-
-    _UNSET = object()
 
     def update_workspace(self, workspace_id, *, name=None, rotate_address=None, address_paused=None,
                          delivery_policy=None, trusted_senders=None, auto_max_bytes=_UNSET):
@@ -532,6 +618,76 @@ class PulrClient:
             "private_key_pem": private_key_pem,
             "public_key_pem": public_key_pem,
         }
+
+    # -- sending in one call --
+
+    def mail_send(self, to=None, subject=None, text=None, html=None, cc=None, artifact_ids=None, file_delivery=None, reply_to_message_id=None):
+        """Write an email and send it in one request. Returns {id, status, ...}: status is "queued", or
+        "awaiting_approval" (with review_url) when the workspace owner reviews outgoing mail. Pass
+        reply_to_message_id instead of to and subject to answer an email in its thread."""
+        many = lambda v: None if v is None else [v] if isinstance(v, str) else list(v)
+        head = {"reply_to_message_id": _require_id("email", reply_to_message_id, "reply_to_message_id")} if reply_to_message_id else {"to": many(to), "cc": many(cc), "subject": subject}
+        return self._req("POST", "/v1/emails", self._drop_none({**head, "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+
+    def mail_archive(self, thread_id):
+        """Archive a conversation (by the thread_id of any email in it): reversible, deletes nothing.
+        Needs the "manage" email permission."""
+        return self._req("POST", "/v1/email/threads/" + _seg("thread", thread_id, "thread_id") + "/folder", {"folder": "archive"})
+
+    def mail_unarchive(self, thread_id):
+        """Move an archived conversation back to the inbox."""
+        return self._req("POST", "/v1/email/threads/" + _seg("thread", thread_id, "thread_id") + "/folder", {"folder": "inbox"})
+
+    def mail_send_status(self, email_id):
+        """Where one sent email is now: queued, submitted, delivered, bounced..."""
+        return self._req("GET", "/v1/emails/" + _seg("draft", email_id, "email_id"))
+
+    # -- plan --
+
+    def plan(self):
+        """The workspace's plan, its limits and what has been used."""
+        return self._req("GET", "/v1/billing")
+
+    # -- webhooks: endpoints, the events each one gets, the delivery log --
+
+    def webhook_events(self):
+        return self._req("GET", "/v1/webhooks/events")
+
+    def webhook_list(self):
+        return self._req("GET", "/v1/webhooks")
+
+    def webhook_create(self, endpoint, events=None):
+        """Register an HTTPS endpoint. Leave events out for every event. The answer carries signing_secret,
+        shown only now and on rotation."""
+        return self._req("POST", "/v1/webhooks", self._drop_none({"endpoint": endpoint, "events": events}))
+
+    def webhook_get(self, webhook_id):
+        return self._req("GET", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"))
+
+    def webhook_update(self, webhook_id, endpoint=None, events=None, status=None):
+        """Change the URL, the events, or the status ("enabled" or "disabled")."""
+        return self._req("PATCH", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"), self._drop_none({"endpoint": endpoint, "events": events, "status": status}))
+
+    def webhook_delete(self, webhook_id):
+        return self._req("DELETE", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"))
+
+    def webhook_rotate_secret(self, webhook_id):
+        return self._req("POST", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id") + "/rotate-secret", {})
+
+    def webhook_test(self, webhook_id):
+        """Sends a webhook.test event to the endpoint."""
+        return self._req("POST", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id") + "/test", {})
+
+    def webhook_deliveries(self, webhook_id, limit=25, offset=0):
+        return self._req("GET", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id") + "/deliveries?" + urlencode({"limit": limit, "offset": offset}))
+
+    def webhook_delivery(self, webhook_id, delivery_id):
+        """One delivery with its payload."""
+        return self._req("GET", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id") + "/deliveries/" + _seg("delivery", delivery_id, "delivery_id"))
+
+    def webhook_replay(self, webhook_id, delivery_id):
+        """Sends a stored delivery again, as a new message with the same payload."""
+        return self._req("POST", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id") + "/deliveries/" + _seg("delivery", delivery_id, "delivery_id") + "/replay", {})
 
     # -- workspace --
 

@@ -1,6 +1,21 @@
 # Changelog — mcp-server-pulr
 
-## 0.7.1 (2026-11-28, current)
+## 0.9.0 (2026-11-29, current)
+- **`pulr_mail_send`**: write an email and send it in one call (`POST /v1/emails`). New email with `to`, `cc`, `subject`, or a reply in its thread with `reply_to_message_id`. The result's `status` is `queued`, or `awaiting_approval` (with `review_url`) when the workspace owner reviews outgoing mail.
+- `pulr_mail_status` takes `email_id` to answer for one email (`queued`, `submitted`, `delivered`, `bounced`…).
+- **Webhooks**: `pulr_webhooks` (read-only: list endpoints and the plan's limit, list event types, one endpoint, its delivery log, one delivery with its payload) and `pulr_webhook_manage` (create, update events / URL / status, rotate the signing secret, send a test event, replay a delivery, delete). Deliveries are signed with the Standard Webhooks scheme.
+- **`pulr_mail_archive`**: archive a conversation once it is dealt with, or bring it back (needs the `manage` email permission). `pulr_mail_list` takes `folder` (`inbox`, `archive`, `all`) and `query`, and each email says which `folder` it is in. Trash, deletion and closing the inbox stay with the workspace owner: a conversation the owner moves to Trash is no longer visible to keys.
+- Wording: outgoing email is sent right away by default; it waits for the owner only when they have turned review on. Tool descriptions and results now say so.
+- **Pulr Drive folders** (one level of named folders per workspace): `pulr_folders` lists them with file count and size, `pulr_folder_create` and `pulr_folder_rename` manage them, and `pulr_move` files one of the workspace's files in a folder, or takes it out with `folder_id: null`. There is no tool for deleting a folder.
+- `folder` (a `fld_…` ID) on `pulr_upload` files the upload in one of this workspace's own folders. On `pulr_send` and `pulr_offer` it names a folder in the **recipient's** Drive: the offer is addressed to it and the accepted copy lands there. `pulr_accept` takes `folder` to file the copy in one of your own folders, or `null` for no folder; left out, it follows the folder the sender addressed. `pulr_list` takes `folder` to list one folder, or `"none"` for files in no folder. Files and offers carry `folder_id`.
+- **Changed: `pulr_upload` no longer makes a link unless asked.** It used to default to `visibility: "capability"` with a 24-hour expiry. It now stores the file privately in the workspace's Pulr Drive, with no link and no expiry, and says so in its description; pass `visibility: "capability"` (or `notify_email`, which needs a link) when the user asks for a link, or call `pulr_share` later. The result carries `in_drive`.
+- 40 tools.
+
+## 0.8.0 (2026-11-28)
+- `pulr_mail_read` takes `html: true` to also return the email's formatted version (sanitized HTML; `null` when the email has none). Plain text stays the default, so existing callers see no change.
+- `pulr_mail_domain` `add` takes `return_path` (one DNS label, default `bounce`) for the Return-Path subdomain. Domain results now carry `checks` (what public DNS answers for each record: verified, mismatch or pending), the DNS `zone` and its `provider`; `check` asks at once instead of waiting for the next pass.
+
+## 0.7.1 (2026-11-28)
 - README only: the email tools and the 32-tool count now show on the npm page. No code changes.
 
 ## 0.7.0 (2026-11-28)

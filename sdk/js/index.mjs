@@ -22,6 +22,10 @@ const ID = {
   offer: { re: /^off_[A-Za-z0-9]+$/, example: 'off_…' },
   workspace: { re: /^ws_[A-Za-z0-9]+$/, example: 'ws_…' },
   address: { re: /^pa_[a-f0-9]{32}$/, example: 'pa_ followed by 32 hex characters' },
+  webhook: { re: /^wh_[a-f0-9]{8,40}$/, example: 'wh_…' },
+  thread: { re: /^(?:em|dr)_[a-f0-9]{32}$/, example: 'the thread_id of an email (em_… or dr_…)' },
+  delivery: { re: /^msg_[a-f0-9]{8,40}$/, example: 'msg_…' },
+  folder: { re: /^fld_[a-f0-9]{16}$/, example: 'fld_ followed by 16 hex characters' },
 }
 function requireId(kind, value, name) {
   const v = typeof value === 'string' ? value.trim() : ''
@@ -148,11 +152,13 @@ export class PulrClient {
   /** Open this workspace's email inbox; the calling key can then read, draft and manage it. */
   mailEnable({ localPart } = {}) { return this.#req('POST', '/v1/mailbox', { enable: true, ...(localPart ? { local_part: localPart } : {}) }) }
   /** List mail. With `since` (the previous `cursor`) and `wait` (≤ 25 s) the call waits for new mail. */
-  mailList({ limit = 50, offset = 0, since, wait, threadId } = {}) {
+  mailList({ limit = 50, offset = 0, since, wait, threadId, folder, query } = {}) {
     const q = { limit, offset }
     if (since) q.since = since
     if (wait) q.wait = Math.min(25, wait)
     if (threadId) q.thread_id = threadId
+    if (folder) q.folder = folder
+    if (query) q.q = query
     return this.#req('GET', '/v1/email/messages?' + new URLSearchParams(q))
   }
   /** Wait for new mail, calling `onMessage` for each; returns the last cursor when `signal` aborts. */
@@ -165,7 +171,8 @@ export class PulrClient {
     }
     return cursor
   }
-  mailRead(messageId) { return this.#req('GET', '/v1/email/messages/' + seg('email', messageId, 'messageId')) }
+  /** Plain text by default; `{ html: true }` also returns the sanitized HTML version (null when the email has none). */
+  mailRead(messageId, { html = false } = {}) { return this.#req('GET', '/v1/email/messages/' + seg('email', messageId, 'messageId') + (html ? '?include=html' : '')) }
   mailStatus() { return this.#req('GET', '/v1/email/drafts') }
   /** Reply to a message. `submit: true` freezes it for sending (sent at once if the owner's policy allows). */
   async mailDraftReply({ messageId, text, html, artifactIds, fileDelivery, submit = false }) {
@@ -180,7 +187,8 @@ export class PulrClient {
   /** Edit a draft (fields left out keep their value) and reset its approval. */
   mailUpdateDraft(draftId, { revision, text, html, to, cc, subject, artifactIds, fileDelivery }) { return this.#req('PUT', '/v1/email/drafts/' + seg('draft', draftId, 'draftId'), { revision, text, html, to, cc, subject, artifact_ids: artifactIds, file_delivery: fileDelivery }) }
   /** Custom email domains (needs the "manage" email permission). */
-  mailAddDomain(domain) { return this.#req('POST', '/v1/mailbox/domains', { domain }) }
+  /** `returnPath` is one DNS label for the bounce subdomain (default "bounce"), e.g. "send" for send.<domain>. */
+  mailAddDomain(domain, { returnPath } = {}) { return this.#req('POST', '/v1/mailbox/domains', { domain, ...(returnPath ? { return_path: returnPath } : {}) }) }
   mailCheckDomain(domain) { return this.#req('POST', '/v1/mailbox/domains/' + encodeURIComponent(domain) + '/check', {}) }
   mailRemoveDomain(domain) { return this.#req('DELETE', '/v1/mailbox/domains/' + encodeURIComponent(domain)) }
   mailRequestApproval(draftId, revision) { return this.#req('POST', '/v1/email/drafts/' + seg('draft', draftId, 'draftId') + '/request-approval', { revision }) }
@@ -214,7 +222,8 @@ export class PulrClient {
    * Upload a file. Provide `content` (string), `contentBase64`, or `filePath` (Node only).
    * Options: filename, mimeType (inferred from the extension when omitted), visibility, expiresIn ("24h"),
    * maxDownloads, approval, description, tags, provenance {agent_id, workflow, model},
-   * restrictions {allow_ips, allow_countries, allow_hours}, recipient, notify {email, message}.
+   * restrictions {allow_ips, allow_countries, allow_hours}, recipient, notify {email, message},
+   * folder (fld_… id of one of this workspace's Pulr Drive folders to file the upload in).
    */
   async upload(opts = {}) {
     const { contentBase64, filename, mimeType } = await this.#materialize(opts, 'upload')
@@ -233,6 +242,7 @@ export class PulrClient {
       restrictions: opts.restrictions,
       recipient: opts.recipient,
       notify: opts.notify,
+      folder: opts.folder == null ? undefined : requireId('folder', opts.folder, 'upload: folder'),
     })
   }
 
@@ -281,7 +291,8 @@ export class PulrClient {
   /**
    * Sealed handoff: send a file to another workspace by its pa_ address.
    * The handoff issues no download link — the recipient reviews and accepts it.
-   * Options: to (required), content|contentBase64|filePath, filename, mimeType, message.
+   * Options: to (required), content|contentBase64|filePath, filename, mimeType, message,
+   * folder (fld_… id of a folder in the RECIPIENT's Drive: the offer is addressed to it and the accepted copy lands there).
    */
   async send(opts = {}) {
     const to = requireId('address', opts.to, 'send: to (pa_... workspace address)')
@@ -293,13 +304,19 @@ export class PulrClient {
       mime_type: mimeType,
       to,
       message: opts.message,
+      folder: opts.folder == null ? undefined : requireId('folder', opts.folder, 'send: folder'),
     })
   }
 
-  /** Offer an existing (outgoing) artifact to another workspace by its pa_ address — no re-upload. */
-  offer(artifactId, { to, message } = {}) {
+  /** Offer an existing (outgoing) artifact to another workspace by its pa_ address — no re-upload.
+   *  `folder` (optional) is the fld_… id of a folder in the RECIPIENT's Drive, as in send(). */
+  offer(artifactId, { to, message, folder } = {}) {
     const id = seg('artifact', artifactId, 'artifactId')
-    return this.#req('POST', `/v1/artifacts/${id}/offer`, { to: requireId('address', to, 'offer: to (pa_... workspace address)'), message })
+    return this.#req('POST', `/v1/artifacts/${id}/offer`, {
+      to: requireId('address', to, 'offer: to (pa_... workspace address)'),
+      message,
+      folder: folder == null ? undefined : requireId('folder', folder, 'offer: folder'),
+    })
   }
 
   /** Offers made to this workspace via its address. Returns {offers, total, limit, offset}. */
@@ -312,8 +329,16 @@ export class PulrClient {
     return this.#req('GET', `/v1/inbox${qs ? '?' + qs : ''}`)
   }
 
-  /** Accept an offered file into this workspace (integrity-verified copy + handoff receipt). */
-  accept(offerId) { return this.#req('POST', `/v1/inbox/${seg('offer', offerId, 'offerId')}/accept`, {}) }
+  /**
+   * Accept an offered file into this workspace (integrity-verified copy + handoff receipt).
+   * `folder`: the fld_… id of one of your own folders to file the copy in, or null to keep it out of any folder;
+   * leave it out to follow the folder the sender addressed (the offer's folder_id), if any.
+   */
+  accept(offerId, { folder } = {}) {
+    const id = seg('offer', offerId, 'offerId')
+    const body = folder === undefined ? {} : { folder: folder === null ? null : requireId('folder', folder, 'accept: folder') }
+    return this.#req('POST', `/v1/inbox/${id}/accept`, body)
+  }
 
   /** Decline an offered file. */
   reject(offerId) { return this.#req('POST', `/v1/inbox/${seg('offer', offerId, 'offerId')}/reject`, {}) }
@@ -344,6 +369,7 @@ export class PulrClient {
 
   /** List files. Defaults to the key's own workspace; pass workspaceId to read a
    *  sibling workspace on the same account (needs an account-scoped key).
+   *  `folder` lists one folder (fld_… id), or 'none' for files in no folder.
    *  Returns the server object: {artifacts, total, limit, offset}. */
   list(opts = {}) {
     const q = new URLSearchParams()
@@ -351,6 +377,7 @@ export class PulrClient {
     if (opts.status) q.set('status', String(opts.status))
     if (opts.direction) q.set('direction', String(opts.direction))
     if (opts.tag) q.set('tag', String(opts.tag))
+    if (opts.folder != null) q.set('folder', opts.folder === 'none' ? 'none' : requireId('folder', opts.folder, 'list: folder'))
     if (opts.limit != null) q.set('limit', String(opts.limit))
     if (opts.offset != null) q.set('offset', String(opts.offset))
     const qs = q.toString()
@@ -359,6 +386,25 @@ export class PulrClient {
 
   /** Permanently delete an artifact; its capability URLs stop working immediately. */
   deleteArtifact(artifactId) { return this.#req('DELETE', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}`) }
+
+  // ---- Pulr Drive folders: one level of named folders per workspace
+  /** This workspace's folders, each with its file count and size. Returns {folders, limit}. */
+  folders() { return this.#req('GET', '/v1/folders') }
+
+  /** Create a folder. Names are 1–60 characters, without "/" or "\", and unique in the workspace (case does not matter). */
+  createFolder(name) { return this.#req('POST', '/v1/folders', { name }) }
+
+  /** Rename a folder. */
+  renameFolder(folderId, name) { return this.#req('PATCH', `/v1/folders/${seg('folder', folderId, 'folderId')}`, { name }) }
+
+  /** Delete a folder. Its files are never deleted: they go back to the Drive (no folder). Returns {deleted, folder_id, files_moved}. */
+  deleteFolder(folderId) { return this.#req('DELETE', `/v1/folders/${seg('folder', folderId, 'folderId')}`) }
+
+  /** File one of this workspace's files in a folder, or pass null to take it out of its folder. Returns the artifact. */
+  move(artifactId, folderId) {
+    const id = seg('artifact', artifactId, 'artifactId')
+    return this.#req('POST', `/v1/artifacts/${id}/move`, { folder: folderId === null ? null : requireId('folder', folderId, 'folderId') })
+  }
 
   /** Every workspace on this account (account-scoped key required). Returns {workspaces}. */
   workspaces() { return this.#req('GET', '/v1/account/workspaces') }
@@ -467,8 +513,62 @@ export class PulrClient {
   /** Mint a sibling API key for another agent in this workspace (shown once). */
   createKey({ name, agentId } = {}) { return this.#req('POST', '/v1/keys', { name, agent_id: agentId }) }
 
-  /** Register the workspace webhook (HMAC-signed events; secret returned once). Pass null to disable. */
+  /** Register the older single webhook (hex HMAC signature; secret returned once). Pass null to disable. New code should use webhookCreate. */
   setWebhook(url) { return this.#req('POST', '/v1/workspaces/webhook', { url }) }
+
+  // ---- sending in one call
+  /** Write an email and send it in one request. Resolves to `{ id, status, … }`: status is "queued", or "awaiting_approval" (with `review_url`) when the
+   *  workspace owner reviews outgoing mail. Pass `replyToMessageId` instead of `to` and `subject` to answer an email in its thread. */
+  mailSend({ to, cc, subject, text, html, artifactIds, fileDelivery, replyToMessageId } = {}) {
+    const list = v => v == null || Array.isArray(v) ? v : [v]
+    return this.#req('POST', '/v1/emails', { ...(replyToMessageId ? { reply_to_message_id: requireId('email', replyToMessageId, 'replyToMessageId') } : { to: list(to), cc: list(cc), subject }), text, html, artifact_ids: artifactIds, file_delivery: fileDelivery })
+  }
+  /** Archive a conversation (by the thread_id of any email in it): reversible, deletes nothing. Needs the "manage" email permission. */
+  mailArchive(threadId) { return this.#req('POST', '/v1/email/threads/' + seg('thread', threadId, 'threadId') + '/folder', { folder: 'archive' }) }
+  /** Move an archived conversation back to the inbox. */
+  mailUnarchive(threadId) { return this.#req('POST', '/v1/email/threads/' + seg('thread', threadId, 'threadId') + '/folder', { folder: 'inbox' }) }
+  /** Where one sent email is now: queued, submitted, delivered, bounced… */
+  mailSendStatus(emailId) { return this.#req('GET', '/v1/emails/' + seg('draft', emailId, 'emailId')) }
+
+  // ---- the workspace's plan, its limits and what has been used
+  plan() { return this.#req('GET', '/v1/billing') }
+
+  // ---- webhooks: endpoints, the events each one gets, the delivery log
+  webhookEvents() { return this.#req('GET', '/v1/webhooks/events') }
+  webhookList() { return this.#req('GET', '/v1/webhooks') }
+  /** Register an HTTPS endpoint. Leave `events` out for every event. The answer carries `signing_secret`, shown only now and on rotation. */
+  webhookCreate(endpoint, { events } = {}) { return this.#req('POST', '/v1/webhooks', { endpoint, events }) }
+  webhookGet(webhookId) { return this.#req('GET', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId')) }
+  /** Change the URL, the events, or the status ("enabled" | "disabled"). */
+  webhookUpdate(webhookId, { endpoint, events, status } = {}) { return this.#req('PATCH', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId'), { endpoint, events, status }) }
+  webhookDelete(webhookId) { return this.#req('DELETE', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId')) }
+  webhookRotateSecret(webhookId) { return this.#req('POST', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/rotate-secret', {}) }
+  /** Sends a `webhook.test` event to the endpoint. */
+  webhookTest(webhookId) { return this.#req('POST', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/test', {}) }
+  webhookDeliveries(webhookId, { limit = 25, offset = 0 } = {}) { return this.#req('GET', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/deliveries?' + new URLSearchParams({ limit: String(limit), offset: String(offset) })) }
+  /** One delivery with its payload. */
+  webhookDelivery(webhookId, deliveryId) { return this.#req('GET', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/deliveries/' + seg('delivery', deliveryId, 'deliveryId')) }
+  /** Sends a stored delivery again, as a new message with the same payload. */
+  webhookReplay(webhookId, deliveryId) { return this.#req('POST', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/deliveries/' + seg('delivery', deliveryId, 'deliveryId') + '/replay', {}) }
+}
+
+/**
+ * Verify a webhook pulr sent you and return its parsed event (`{ type, created_at, data }`). Throws when the
+ * signature does not match or the timestamp is more than `toleranceSeconds` old.
+ * `secret` is the endpoint's signing secret (whsec_…), `headers` the request's headers (a plain object or a
+ * Headers instance), and `payload` the RAW request body (string or Buffer), not a re-serialized object.
+ */
+export function verifyWebhook(secret, headers, payload, { toleranceSeconds = 300, now = Date.now() } = {}) {
+  const get = name => (typeof headers?.get === 'function' ? headers.get(name) : headers?.[name] ?? headers?.[name.toLowerCase()]) || ''
+  const id = String(get('webhook-id') || get('svix-id')), ts = String(get('webhook-timestamp') || get('svix-timestamp')), given = String(get('webhook-signature') || get('svix-signature'))
+  if (typeof secret !== 'string' || !secret) throw new Error('pulr webhook: no signing secret given')
+  if (!id || !/^\d+$/.test(ts) || !given) throw new Error('pulr webhook: missing signature headers')
+  if (Math.abs(now / 1000 - Number(ts)) > toleranceSeconds) throw new Error('pulr webhook: timestamp outside the allowed window')
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8')
+  const want = Buffer.from('v1,' + crypto.createHmac('sha256', Buffer.from(secret.replace(/^whsec_/, ''), 'base64')).update(`${id}.${ts}.`).update(body).digest('base64'))
+  const ok = given.split(' ').some(g => { const b = Buffer.from(g); return b.length === want.length && crypto.timingSafeEqual(b, want) })
+  if (!ok) throw new Error('pulr webhook: signature does not match')
+  return JSON.parse(body.toString('utf8'))
 }
 
 export default PulrClient

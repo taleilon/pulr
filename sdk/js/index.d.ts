@@ -91,6 +91,18 @@ export interface Artifact {
   /** outgoing = uploaded/sent by this workspace; incoming = accepted via sealed handoff */
   direction: 'outgoing' | 'incoming'
   origin: HandoffOrigin | null
+  /** the Pulr Drive folder the file is in (fld_…), or null */
+  folder_id: string | null
+  created_at: string
+}
+
+/** A Pulr Drive folder: one level of named folders per workspace. */
+export interface Folder {
+  /** fld_ followed by 16 hex characters */
+  folder_id: string
+  name: string
+  files: number
+  size_bytes: number
   created_at: string
 }
 
@@ -117,6 +129,8 @@ export interface UploadOptions {
   restrictions?: Restrictions
   recipient?: string
   notify?: Notify
+  /** file the upload in one of THIS workspace's folders (fld_…) */
+  folder?: string
 }
 
 export interface SendOptions {
@@ -128,6 +142,8 @@ export interface SendOptions {
   filename?: string
   mimeType?: string
   message?: string
+  /** a folder in the RECIPIENT's Drive (fld_…): the offer is addressed to it and the accepted copy lands there */
+  folder?: string
 }
 
 export interface SendResult extends Artifact {
@@ -135,6 +151,8 @@ export interface SendResult extends Artifact {
   offer_status: OfferStatus
   offer_expires_at: string
   sealed: true
+  /** the recipient's folder the offer is addressed to, or null */
+  to_folder_id: string | null
   /** present (true) when the recipient's delivery policy accepted the file instantly */
   auto_accepted?: true
 }
@@ -144,6 +162,8 @@ export interface OfferResult {
   artifact_id: string
   status: OfferStatus
   auto_accepted: boolean
+  /** the recipient's folder the offer is addressed to, or null */
+  folder_id: string | null
   expires_at: string
 }
 
@@ -158,6 +178,8 @@ export interface Offer {
   scan: { status: 'clean' | 'flagged' | 'incomplete'; flags: ScanFlag[] }
   agent_signature_b64: string | null
   message: string | null
+  /** the folder of this workspace the sender addressed (fld_…), or null */
+  folder_id: string | null
   created_at: string
   expires_at: string
   accepted_artifact_id: string | null
@@ -201,6 +223,8 @@ export interface ListOptions {
   status?: ArtifactStatus
   direction?: 'outgoing' | 'incoming'
   tag?: string
+  /** one folder (fld_…), or 'none' for files in no folder */
+  folder?: string
   limit?: number
   offset?: number
 }
@@ -296,22 +320,46 @@ export interface EmailAttachment { id: string; filename: string; mime_type: stri
 export interface EmailMessage { id: string; thread_id: string; subject: string; from: string[]; reply_address: string | null; reply_to_differs: boolean; status: string; scan_status: string; created_at: string; expires_at: string; attachments: EmailAttachment[]; source: 'email'; agent_verified: false }
 export interface EmailDraft { id: string; revision: number; message_id: string; thread_id: string; to: string; subject: string; text: string; status: string; manifest_hash?: string; files: Array<{ artifact_id: string; filename: string; sha256: string; size_bytes: number }> }
 export interface EmailMailbox { address: string; status: 'provisioning' | 'active'; paused: boolean; created_at: string }
-export interface EmailPolicy { inbound: 'auto' | 'allowlist' | 'hold'; outbound: 'approve' | 'trusted'; auto_replies: boolean; auto_files: boolean; allow?: string[]; block?: string[]; trusted?: string[] }
-export interface EmailDomain { domain: string; status: 'creating' | 'pending' | 'verified' | 'failed' | 'removing'; records?: Array<{ type: 'CNAME' | 'MX' | 'TXT'; name: string; value: string; purpose: string; required: boolean }>; receiving?: boolean; verified_at?: string }
-export interface EmailSubmitted { draft: EmailDraft; manifest: Record<string, unknown>; review_url?: string; auto_approved?: 'trusted_recipients' | 'reply_to_sender'; outbox?: EmailOutbox }
+export interface EmailPolicy { inbound: 'auto' | 'allowlist' | 'hold'; outbound: 'auto' | 'approve' | 'trusted'; auto_replies: boolean; auto_files: boolean; remote_images?: 'hide' | 'show'; allow?: string[]; block?: string[]; trusted?: string[] }
+export interface EmailDomain { domain: string; status: 'creating' | 'pending' | 'verified' | 'failed' | 'removing'; records?: Array<{ type: 'CNAME' | 'MX' | 'TXT'; name: string; value: string; purpose: string; required: boolean }>; receiving?: boolean; verified_at?: string; return_path?: string; checked_at?: string | null; checks?: Array<{ key: string; status: 'verified' | 'mismatch' | 'pending'; found?: string }>; zone?: string | null; provider?: { name: string; url: string | null } | null }
+export interface EmailSubmitted { draft: EmailDraft; manifest: Record<string, unknown>; review_url?: string; auto_approved?: 'no_approval_required' | 'trusted_recipients' | 'reply_to_sender'; outbox?: EmailOutbox }
 export interface EmailOutbox { id: string; draft_id: string; revision: number; status: string; created_at: string; provider_id?: string; reason?: string }
 
+export interface EmailSent { id: string; status: 'queued' | 'awaiting_approval'; thread_id: string; to: string[]; cc: string[]; subject: string; outbox_id?: string; review_url?: string }
+export interface WebhookEndpoint { id: string; endpoint: string; events: string[]; status: 'enabled' | 'disabled'; created_at: string; updated_at: string; last_delivery: { at: string; status: string } | null; disabled_reason?: string; signing_secret?: string }
+export interface WebhookDelivery { id: string; endpoint_id: string; type: string; status: 'pending' | 'delivered' | 'failed' | 'cancelled'; attempts: number; response_status: number | null; last_error: string | null; created_at: string; delivered_at: string | null; next_attempt_at: string | null; replay_of?: string; payload?: WebhookEvent | null }
+export interface WebhookEvent { type: string; created_at: string; data: Record<string, unknown> }
+export interface PlanInfo { id: string; name: string; price_usd_month: number | null; emails_per_month: number | null; emails_per_day: number | null; link_downloads_per_day_bytes: number; domains: number; webhook_endpoints: number; drive_bytes: number | null; retention_days: number; features: string[] }
+/** Verify a webhook pulr sent and return its event. `payload` must be the raw request body. Throws if the signature or timestamp is wrong. */
+export declare function verifyWebhook(secret: string, headers: Record<string, string | string[] | undefined> | { get(name: string): string | null }, payload: string | Uint8Array, options?: { toleranceSeconds?: number; now?: number }): WebhookEvent
+
 export declare class PulrClient {
+  mailSend(input: { to?: string | string[]; cc?: string | string[]; subject?: string; text?: string; html?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach'; replyToMessageId?: string }): Promise<EmailSent>
+  mailSendStatus(emailId: string): Promise<{ id: string; status: string; thread_id: string; to: string[]; cc: string[]; subject: string; created_at: string; updated_at: string; reason?: string }>
+  plan(): Promise<{ plan: PlanInfo; status: string | null; current_period_end: string | null; cancel_at_period_end: boolean; usage: { drive_used_bytes: number; drive_bytes: number | null; emails_today: number; emails_this_month: number; domains: number }; plans: PlanInfo[]; checkout: { mode: 'off' | 'test' | 'live'; open: boolean } }>
+  webhookEvents(): Promise<{ data: Array<{ type: string; description: string }> }>
+  webhookList(): Promise<{ data: WebhookEndpoint[]; legacy_webhook_url: string | null; limit: number; used: number }>
+  webhookCreate(endpoint: string, options?: { events?: string[] }): Promise<WebhookEndpoint & { signing_secret: string }>
+  webhookGet(webhookId: string): Promise<WebhookEndpoint>
+  webhookUpdate(webhookId: string, input: { endpoint?: string; events?: string[]; status?: 'enabled' | 'disabled' }): Promise<WebhookEndpoint>
+  webhookDelete(webhookId: string): Promise<{ id: string; deleted: true }>
+  webhookRotateSecret(webhookId: string): Promise<WebhookEndpoint & { signing_secret: string }>
+  webhookTest(webhookId: string): Promise<{ id: string }>
+  webhookDeliveries(webhookId: string, options?: { limit?: number; offset?: number }): Promise<{ data: WebhookDelivery[]; total: number; limit: number; offset: number }>
+  webhookDelivery(webhookId: string, deliveryId: string): Promise<WebhookDelivery>
+  webhookReplay(webhookId: string, deliveryId: string): Promise<{ id: string; replay_of: string }>
   mailSettings(): Promise<{ mailbox: EmailMailbox | null; permissions: string[]; mail_domain: string; custom_domains: boolean; sending_enabled: boolean; policy: EmailPolicy; domains?: EmailDomain[]; limits: { recipients_per_email: number; attachment_bytes: number; workspace_recipients_per_day: number } }>
   mailEnable(options?: { localPart?: string }): Promise<{ mailbox: EmailMailbox; policy: EmailPolicy }>
-  mailList(options?: { limit?: number; offset?: number; since?: string; wait?: number; threadId?: string }): Promise<{ messages: EmailMessage[]; total: number; limit: number; offset: number; cursor: string | null }>
+  mailArchive(threadId: string): Promise<{ thread_id: string; folder: 'archive'; counts: Record<string, number> }>
+  mailUnarchive(threadId: string): Promise<{ thread_id: string; folder: 'inbox'; counts: Record<string, number> }>
+  mailList(options?: { limit?: number; offset?: number; since?: string; wait?: number; threadId?: string; folder?: 'inbox' | 'archive' | 'all'; query?: string }): Promise<{ messages: EmailMessage[]; total: number; limit: number; offset: number; cursor: string | null }>
   mailWatch(onMessage: (message: EmailMessage) => unknown, options?: { since?: string; signal?: AbortSignal }): Promise<string>
-  mailRead(messageId: string): Promise<{ message: EmailMessage; text: string; untrusted_content: true }>
+  mailRead(messageId: string, options?: { html?: boolean }): Promise<{ message: EmailMessage; text: string; html?: string | null; untrusted_content: true }>
   mailStatus(): Promise<{ drafts: EmailDraft[]; outbox: EmailOutbox[] }>
   mailDraftReply(input: { messageId: string; text?: string; html?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach'; submit?: boolean }): Promise<{ draft: EmailDraft } | EmailSubmitted>
   mailCompose(input: { to: string[]; cc?: string[]; subject: string; text?: string; html?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach'; submit?: boolean }): Promise<{ draft: EmailDraft } | EmailSubmitted>
   mailUpdateDraft(draftId: string, input: { revision: number; text?: string; html?: string; to?: string[]; cc?: string[]; subject?: string; artifactIds?: string[]; fileDelivery?: 'link' | 'attach' }): Promise<{ draft: EmailDraft }>
-  mailAddDomain(domain: string): Promise<{ domain: EmailDomain }>
+  mailAddDomain(domain: string, options?: { returnPath?: string }): Promise<{ domain: EmailDomain }>
   mailCheckDomain(domain: string): Promise<{ domain: EmailDomain }>
   mailRemoveDomain(domain: string): Promise<{ removed: string }>
   mailRequestApproval(draftId: string, revision: number): Promise<EmailSubmitted>
@@ -338,10 +386,11 @@ export declare class PulrClient {
 
   /** Sealed handoff to a pa_ address — no download link is ever created. */
   send(opts: SendOptions): Promise<SendResult>
-  /** Offer an existing (outgoing) artifact to a pa_ address without re-uploading. */
-  offer(artifactId: string, opts: { to: string; message?: string }): Promise<OfferResult>
+  /** Offer an existing (outgoing) artifact to a pa_ address without re-uploading. `folder` is a folder in the RECIPIENT's Drive. */
+  offer(artifactId: string, opts: { to: string; message?: string; folder?: string }): Promise<OfferResult>
   inbox(opts?: { status?: OfferStatus; limit?: number; offset?: number }): Promise<InboxPage>
-  accept(offerId: string): Promise<{ offer_id: string; status: 'accepted'; artifact: Artifact }>
+  /** `folder`: one of your own folders (fld_…), or null for no folder; leave it out to follow the folder the sender addressed. */
+  accept(offerId: string, opts?: { folder?: string | null }): Promise<{ offer_id: string; status: 'accepted'; artifact: Artifact }>
   reject(offerId: string): Promise<{ offer_id: string; status: 'rejected' }>
   address(): Promise<AddressInfo>
   /** { paused } must be an explicit boolean; { rotate: true } mints a new address (irreversible). */
@@ -352,6 +401,15 @@ export declare class PulrClient {
   /** Returns the server page object (artifacts + total/limit/offset). */
   list(opts?: ListOptions): Promise<ArtifactPage>
   revoke(opts: { artifactId?: string; capabilityUrl?: string }): Promise<{ revoked: number }>
+
+  /** Pulr Drive folders in this workspace (one level, up to `limit`). */
+  folders(): Promise<{ folders: Folder[]; limit: number }>
+  createFolder(name: string): Promise<Folder>
+  renameFolder(folderId: string, name: string): Promise<Folder>
+  /** Files are never deleted: they go back to the Drive (no folder). */
+  deleteFolder(folderId: string): Promise<{ deleted: true; folder_id: string; files_moved: number }>
+  /** File one of this workspace's files in a folder; null takes it out of its folder. */
+  move(artifactId: string, folderId: string | null): Promise<Artifact>
 
   workspaces(): Promise<{ workspaces: WorkspaceSummary[] }>
   createWorkspace(name: string, opts?: { keyName?: string; agentId?: string }): Promise<{ workspace_id: string; name: string; api_key: string; address?: string }>

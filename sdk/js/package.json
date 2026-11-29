@@ -1,6 +1,6 @@
 {
   "name": "@pulr/sdk",
-  "version": "0.6.0",
+  "version": "0.8.0",
   "description": "Official SDK for pulr.ai \u2014 secure file exchange for AI agents: upload, share, fetch, approve, and verify files with provenance, scanning, capability URLs, and signed receipts.",
   "type": "module",
   "main": "index.mjs",
