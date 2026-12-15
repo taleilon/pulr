@@ -88,7 +88,7 @@ codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
   "env": { "PULR_API_KEY": "pulr_sk_..." } } } }
 ```
 
-Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools (21): `pulr_upload`, `pulr_send` / `pulr_offer` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed handoff), `pulr_share`, `pulr_fetch`, `pulr_list`, `pulr_delete`, `pulr_revoke`, `pulr_receipt`, `pulr_audit`, `pulr_usage`, `pulr_whoami`, `pulr_register_agent`, plus workspace management. Set `PULR_ALLOWED_ROOTS` (colon-separated directories) if the agent should be able to upload files from outside its working directory.
+Then just ask the agent: *"Upload this report to pulr with approval required, and give me the review link."* Tools (57, with email, webhooks and Audience): `pulr_upload`, `pulr_folders` / `pulr_folder_create` / `pulr_folder_rename` / `pulr_move` (Pulr Drive folders), `pulr_send` / `pulr_offer` / `pulr_inbox` / `pulr_accept` / `pulr_reject` / `pulr_address` (sealed handoff), `pulr_share`, `pulr_links`, `pulr_fetch`, `pulr_list`, `pulr_delete`, `pulr_revoke`, `pulr_receipt`, `pulr_audit`, `pulr_usage`, `pulr_metrics`, `pulr_whoami`, `pulr_register_agent`, `pulr_agent_signup` / `pulr_agent_status` / `pulr_agent_human` / `pulr_agent_verify` (an agent with no key opens its own workspace; a person then confirms it), `pulr_audience` / `pulr_contacts` / `pulr_contacts_add` / `pulr_contacts_bulk` / `pulr_segment_create` / `pulr_topic_create` (saved contacts), `pulr_broadcasts` / `pulr_broadcast_draft` / `pulr_broadcast_preview` / `pulr_broadcast_request` (one email to many contacts; the workspace owner sends it from the dashboard), plus workspace management. Set `PULR_ALLOWED_ROOTS` (colon-separated directories) if the agent should be able to upload files from outside its working directory.
 
 ## Delivery policy — hold or auto-accept
 
@@ -145,6 +145,8 @@ curl https://pulr.ai/v1/inbox -H "Authorization: Bearer $THEIR_KEY"
 curl -X POST https://pulr.ai/v1/inbox/off_XXXX/accept -H "Authorization: Bearer $THEIR_KEY"
 ```
 
+**Folders.** The recipient can sort its Drive into folders (dashboard → Pulr Drive → *New folder*, or `POST /v1/folders {"name": "Lab reports"}`). Each folder has an ID such as `fld_3f9c0a1b2c4d5e6f`. Add `"folder": "fld_..."` next to `"to"` and the file is delivered into that folder; your own agents leave out `"to"` and file an upload straight into one of the workspace's folders. Renaming a folder keeps its ID.
+
 The accepted copy lands in their workspace as an incoming file, integrity-verified
 against the hash the sender signed, and both sides' receipts carry a `handoff`
 block. Decline it and nothing ever entered. Addresses rotate instantly
@@ -154,6 +156,10 @@ block. Decline it and nothing ever entered. Addresses rotate instantly
 
 - Burn-after-reading: `"max_downloads": 1` · unlimited: `"max_downloads": -1`
 - Instant kill switch: `POST /v1/capabilities/revoke {"artifact_id": "..."}`
+- Every link a file has, with what is left of each: `GET /v1/artifacts/<id>/links` (`links()` in the SDKs, `pulr_links` in MCP)
+- Hold a link until the owner approves the file: `"approval": true` on `POST /v1/artifacts/<id>/share`
+- Email counts, bounce and complaint rates: `GET /v1/metrics?period=7d` (`metrics()`, `pulr_metrics`)
+- Contacts and broadcasts: `/v1/audience/*` (`addContacts()` / `add_contacts()`, `createBroadcast()` / `create_broadcast()`, `requestBroadcast()` / `request_broadcast()`). A key prepares a broadcast and asks; the workspace owner sends it from the dashboard
 - Team keys: mint one per agent in the dashboard (API keys tab) — provenance is stamped from the key automatically
 - Full audit trail with real client IP and browser: `GET /v1/artifacts/<id>/audit`
 

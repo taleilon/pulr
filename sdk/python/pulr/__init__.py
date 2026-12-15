@@ -8,6 +8,7 @@ Environment: PULR_API_KEY (api key), PULR_API_URL (base URL, default https://pul
 """
 
 import base64
+import datetime
 import hashlib
 import hmac
 import json
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode, urlsplit
 
-__version__ = "0.8.0"
+__version__ = "0.10.0"
 __all__ = ["PulrClient", "PulrError", "verify_receipt", "verify_webhook", "DEFAULT_BASE_URL"]
 
 DEFAULT_BASE_URL = "https://pulr.ai"
@@ -43,6 +44,10 @@ _ID_RE = {
     "thread": (re.compile(r"^(?:em|dr)_[a-f0-9]{32}$"), "the thread_id of an email (em_... or dr_...)"),
     "delivery": (re.compile(r"^msg_[a-f0-9]{8,40}$"), "msg_..."),
     "folder": (re.compile(r"^fld_[a-f0-9]{16}$"), "fld_ followed by 16 hex characters"),
+    "contact": (re.compile(r"^con_[a-f0-9]{16}$"), "con_ followed by 16 hex characters"),
+    "segment": (re.compile(r"^seg_[a-f0-9]{16}$"), "seg_ followed by 16 hex characters"),
+    "topic": (re.compile(r"^top_[a-f0-9]{16}$"), "top_ followed by 16 hex characters"),
+    "broadcast": (re.compile(r"^bc_[a-f0-9]{16}$"), "bc_ followed by 16 hex characters"),
 }
 _CAP_PATH_RE = re.compile(r"^/a/cap_[A-Za-z0-9_-]+$")
 
@@ -82,6 +87,30 @@ def _require_id(kind, value, name):
 def _seg(kind, value, name):
     """Validated, URL-encoded path segment."""
     return quote(_require_id(kind, value, name), safe="")
+
+
+_IDEMPOTENCY_KEY_RE = re.compile(r"^[\x21-\x7e]{1,256}$")
+
+
+def _send_at(value):
+    """When an email should leave, as the API takes it: a timezone-aware datetime becomes ISO 8601 (UTC,
+    milliseconds); a str is passed as it is and must be ISO 8601 with a zone. None stays None."""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, datetime.datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("send_at must be timezone-aware, e.g. datetime.now(timezone.utc) + timedelta(hours=1)")
+        return value.astimezone(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    raise TypeError("send_at must be a timezone-aware datetime or an ISO 8601 string with a zone")
+
+
+def _idempotency_headers(key):
+    """The Idempotency-Key header: 1 to 256 printable ASCII characters, no spaces."""
+    if key is None:
+        return None
+    if not isinstance(key, str) or not _IDEMPOTENCY_KEY_RE.fullmatch(key):
+        raise ValueError("idempotency_key must be 1 to 256 printable ASCII characters with no spaces")
+    return {"Idempotency-Key": key}
 
 
 def _infer_mime(filename, fallback="application/octet-stream"):
@@ -185,8 +214,10 @@ class PulrClient:
         sig = priv.sign(("pulr-manifest-v1\n" + hashlib.sha256(raw).hexdigest()).encode())
         return {"key": fingerprint, "sig_b64": base64.b64encode(sig).decode()}
 
-    def _req(self, method, path, body=None, raw=False):
+    def _req(self, method, path, body=None, raw=False, headers=None):
         req = urllib.request.Request(self.base_url + path, method=method)
+        for name, value in (headers or {}).items():
+            req.add_header(name, value)
         req.add_header("Authorization", f"Bearer {self.api_key}")
         req.add_header("User-Agent", f"pulr-sdk-python/{__version__}")
         data = None
@@ -256,19 +287,27 @@ class PulrClient:
     def _drop_none(body):
         return {k: v for k, v in body.items() if v is not None}
 
-    def mail_draft_reply(self, message_id, text=None, artifact_ids=None, html=None, file_delivery=None, submit=False):
-        """Reply to a message. submit=True freezes it for sending (sent at once if the owner's policy allows)."""
-        saved = self._req("POST", "/v1/email/drafts", self._drop_none({"message_id": _require_id("email", message_id, "message_id"), "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+    def mail_draft_reply(self, message_id, text=None, artifact_ids=None, html=None, file_delivery=None, submit=False, send_at=None):
+        """Reply to a message. submit=True freezes it for sending (sent at once if the owner's policy allows).
+        send_at (a timezone-aware datetime, or an ISO 8601 str with a zone, up to 30 days ahead) is when it
+        should leave once submitted."""
+        saved = self._req("POST", "/v1/email/drafts", self._drop_none({"message_id": _require_id("email", message_id, "message_id"), "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery, "send_at": _send_at(send_at)}))
         return self.mail_request_approval(saved["draft"]["id"], saved["draft"]["revision"]) if submit else saved
 
-    def mail_compose(self, to, subject, text=None, html=None, cc=None, artifact_ids=None, file_delivery=None, submit=False):
-        """Write a new email (to + cc <= 10). Files go as links, or as attachments with file_delivery="attach"."""
-        saved = self._req("POST", "/v1/email/drafts", self._drop_none({"to": list(to), "cc": list(cc) if cc else None, "subject": subject, "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+    def mail_compose(self, to, subject, text=None, html=None, cc=None, artifact_ids=None, file_delivery=None, submit=False, send_at=None):
+        """Write a new email (to + cc <= 10). Files go as links, or as attachments with file_delivery="attach".
+        send_at (a timezone-aware datetime, or an ISO 8601 str with a zone, up to 30 days ahead) is when it
+        should leave once submitted."""
+        saved = self._req("POST", "/v1/email/drafts", self._drop_none({"to": list(to), "cc": list(cc) if cc else None, "subject": subject, "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery, "send_at": _send_at(send_at)}))
         return self.mail_request_approval(saved["draft"]["id"], saved["draft"]["revision"]) if submit else saved
 
-    def mail_update_draft(self, draft_id, revision, text=None, artifact_ids=None, html=None, to=None, cc=None, subject=None, file_delivery=None):
-        """Edit a draft (fields left out keep their value) and reset its approval."""
-        return self._req("PUT", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id"), self._drop_none({"revision": revision, "text": text, "html": html, "to": to, "cc": cc, "subject": subject, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+    def mail_update_draft(self, draft_id, revision, text=None, artifact_ids=None, html=None, to=None, cc=None, subject=None, file_delivery=None, send_at=_UNSET):
+        """Edit a draft (fields left out keep their value) and reset its approval. send_at sets when the
+        email should leave; send_at=None clears it; left out, the draft keeps its time."""
+        body = self._drop_none({"revision": revision, "text": text, "html": html, "to": to, "cc": cc, "subject": subject, "artifact_ids": artifact_ids, "file_delivery": file_delivery})
+        if send_at is not self._UNSET:
+            body["send_at"] = _send_at(send_at)
+        return self._req("PUT", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id"), body)
 
     def mail_add_domain(self, domain, return_path=None):
         """Add a custom email domain (needs the "manage" email permission); returns the DNS records to publish.
@@ -284,8 +323,13 @@ class PulrClient:
     def mail_remove_domain(self, domain):
         return self._req("DELETE", "/v1/mailbox/domains/" + quote(domain, safe=""))
 
-    def mail_request_approval(self, draft_id, revision):
-        return self._req("POST", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id") + "/request-approval", {"revision": revision})
+    def mail_request_approval(self, draft_id, revision, send_at=_UNSET):
+        """Send a draft. send_at sets when it should leave (a timezone-aware datetime or an ISO 8601 str with
+        a zone); send_at=None clears a time the draft had; left out, the draft's own time stands."""
+        body = {"revision": revision}
+        if send_at is not self._UNSET:
+            body["send_at"] = _send_at(send_at)
+        return self._req("POST", "/v1/email/drafts/" + _seg("draft", draft_id, "draft_id") + "/request-approval", body)
 
     def download_mail_attachment(self, message_id, attachment_id):
         message = self.mail_read(message_id)["message"]
@@ -464,11 +508,23 @@ class PulrClient:
         """Mint a new receiving address; the old one stops working immediately (irreversible)."""
         return self._req("POST", "/v1/workspaces/address", {"rotate": True})
 
-    def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None, notify=None):
-        return self._req("POST", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}/share", {
+    def share(self, artifact_id, expires_in=None, max_downloads=None, recipient=None, restrictions=None, notify=None, approval=None):
+        """New capability URL with its own TTL/limits/restrictions.
+        approval=True keeps every link to this file closed until the workspace owner approves it; the answer's
+        "approval" says where that stands ("pending", "approved", "rejected", or None when the file is not held).
+        A file that was already approved or rejected keeps its decision."""
+        body = {
             "expires_in": expires_in, "max_downloads": max_downloads,
             "recipient": recipient, "restrictions": restrictions, "notify": notify,
-        })
+        }
+        if approval:
+            body["approval"] = True
+        return self._req("POST", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}/share", body)
+
+    def links(self, artifact_id):
+        """Every link this file has, working or ended, newest first: what each allows, what is left of it and
+        its status ("active", "expired", "used_up" or "revoked"). Returns {artifact_id, approval, links}."""
+        return self._req("GET", f"/v1/artifacts/{_seg('artifact', artifact_id, 'artifact_id')}/links")
 
     def list(self, *, workspace_id=None, status=None, direction=None, tag=None, limit=None, offset=None, folder=None):
         """List files. Defaults to the key's own workspace; pass workspace_id to read a
@@ -621,13 +677,26 @@ class PulrClient:
 
     # -- sending in one call --
 
-    def mail_send(self, to=None, subject=None, text=None, html=None, cc=None, artifact_ids=None, file_delivery=None, reply_to_message_id=None):
+    def mail_send(self, to=None, subject=None, text=None, html=None, cc=None, artifact_ids=None, file_delivery=None, reply_to_message_id=None, send_at=None, idempotency_key=None):
         """Write an email and send it in one request. Returns {id, status, ...}: status is "queued", or
         "awaiting_approval" (with review_url) when the workspace owner reviews outgoing mail. Pass
-        reply_to_message_id instead of to and subject to answer an email in its thread."""
+        reply_to_message_id instead of to and subject to answer an email in its thread.
+
+        send_at (a timezone-aware datetime, or an ISO 8601 str with a zone, in the future and at most 30 days
+        ahead) sends it later: status is then "scheduled", with send_at. A naive datetime raises ValueError.
+        idempotency_key (1 to 256 printable ASCII characters, no spaces) makes the call safe to repeat: for
+        24 hours the same key with the same email returns the email already made instead of sending another;
+        with a different email it raises PulrError 409 idempotency_key_reused."""
         many = lambda v: None if v is None else [v] if isinstance(v, str) else list(v)
         head = {"reply_to_message_id": _require_id("email", reply_to_message_id, "reply_to_message_id")} if reply_to_message_id else {"to": many(to), "cc": many(cc), "subject": subject}
-        return self._req("POST", "/v1/emails", self._drop_none({**head, "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery}))
+        return self._req("POST", "/v1/emails", self._drop_none({**head, "text": text, "html": html, "artifact_ids": artifact_ids, "file_delivery": file_delivery, "send_at": _send_at(send_at)}),
+                         headers=_idempotency_headers(idempotency_key))
+
+    def mail_cancel_send(self, email_id):
+        """Take back an email that has not left yet (a scheduled one, or one still queued). It becomes a
+        draft again. Returns {id, status: "cancelled", thread_id}; PulrError 409 email_not_queued when there
+        is nothing to take back."""
+        return self._req("POST", "/v1/emails/" + _seg("draft", email_id, "email_id") + "/cancel", {})
 
     def mail_archive(self, thread_id):
         """Archive a conversation (by the thread_id of any email in it): reversible, deletes nothing.
@@ -639,7 +708,7 @@ class PulrClient:
         return self._req("POST", "/v1/email/threads/" + _seg("thread", thread_id, "thread_id") + "/folder", {"folder": "inbox"})
 
     def mail_send_status(self, email_id):
-        """Where one sent email is now: queued, submitted, delivered, bounced..."""
+        """Where one sent email is now: scheduled (with send_at), queued, submitted, delivered, bounced..."""
         return self._req("GET", "/v1/emails/" + _seg("draft", email_id, "email_id"))
 
     # -- plan --
@@ -694,9 +763,77 @@ class PulrClient:
     def whoami(self):
         return self._req("GET", "/v1/whoami")
 
+    # -- an agent that signs itself up --
+
+    @classmethod
+    def sign_up(cls, username, human_email=None, base_url=None, timeout=60):
+        """An agent opens a workspace and an email inbox for itself: no account and no API key needed, so
+        this is a class method. username (3 to 40 characters: lowercase letters, digits, single hyphens)
+        becomes the workspace name and the first part of the inbox address. The answer carries api_key,
+        shown once: store it, then use PulrClient(api_key=...).
+
+        Until a person stands behind the workspace it is receive-only: it reads email, writes drafts and
+        keeps private files, but sends nothing and makes no file links. Pass human_email (or call
+        agent_human() later) to have that person emailed a six-digit code for agent_verify(); or they
+        paste the key at claim_url while signed in. base_url defaults to $PULR_API_URL, then https://pulr.ai."""
+        if not isinstance(username, str) or not username.strip():
+            raise ValueError("sign_up: username required")
+        base_url = str(base_url or os.environ.get("PULR_API_URL") or DEFAULT_BASE_URL).rstrip("/")
+        parts = urlsplit(base_url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError(f"sign_up: base_url must be an http(s) URL, got {base_url!r}")
+        body = {"username": username.strip()}
+        if human_email:
+            body["human_email"] = human_email
+        req = urllib.request.Request(base_url + "/v1/agent/sign-up", method="POST")
+        req.add_header("User-Agent", f"pulr-sdk-python/{__version__}")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with _http_only_opener().open(req, data=json.dumps(body).encode(), timeout=timeout) as r:
+                payload = r.read()
+                status = r.status
+        except urllib.error.HTTPError as e:
+            raise PulrError.from_http_error(e) from None
+        text = payload.decode("utf-8", "replace") if payload else ""
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise PulrError(status, "non_json_response", " ".join(text.split())[:200], body=text) from None
+
+    def agent(self):
+        """Where this workspace stands with its owner: status is "receive_only", "awaiting_code" or
+        "verified" (also the answer for a workspace a person created), with the inbox, limits (who it may
+        email, whether it may make file links), claim_url while nobody owns it, and warmup during the
+        first week after verification."""
+        return self._req("GET", "/v1/agent")
+
+    def agent_human(self, human_email):
+        """Name the person this agent works for, on a workspace it opened with sign_up(). They are emailed
+        a six-digit code (good for 24 hours) for agent_verify(); until then the agent may email only them.
+        Naming someone else replaces the earlier name, twice at most."""
+        return self._req("POST", "/v1/agent/human", {"human_email": human_email})
+
+    def agent_verify(self, otp_code):
+        """Finish sign-up with the code the human was emailed. The workspace becomes theirs and the
+        receive-only limits end."""
+        return self._req("POST", "/v1/agent/verify", {"otp_code": str(otp_code)})
+
     def usage(self):
         """Storage and activity counters for this workspace."""
         return self._req("GET", "/v1/usage")
+
+    def metrics(self, period=None, date_from=None, date_to=None, domain=None, event=None):
+        """How this workspace's email is doing over a period, with its files and API use beside it. Counts
+        and rates only.
+
+        period is "24h" (by the hour), "7d" (the default), "15d", "30d" or "90d" (by UTC day); or give
+        date_from and date_to as dates like "2026-11-29" (sent as from and to). domain narrows to one sending
+        domain and event to one count (sent, delivered, delayed, bounced, complained, rejected, failed,
+        received). A period longer than the plan keeps is cut to history_days, and period["clamped"] says so.
+        email["reputation"] holds the bounce and complaint rates of the last 7 days and lists in "over" the
+        ones past the review line."""
+        q = self._drop_none({"period": period, "from": date_from, "to": date_to, "domain": domain, "event": event})
+        return self._req("GET", "/v1/metrics" + ("?" + urlencode(q) if q else ""))
 
     def audit(self, artifact_id=None, *, limit=None, offset=None):
         """Workspace audit log, newest first: audit(limit=..., offset=...) -> {events, total, limit, offset}.
@@ -717,6 +854,146 @@ class PulrClient:
 
     def set_webhook(self, url):
         return self._req("POST", "/v1/workspaces/webhook", {"url": url})
+
+    # -- Audience: saved contacts, the segments and topics they belong to, and broadcasts (one email to many of them) --
+    # An API key manages the list and prepares broadcasts. It cannot send one: see request_broadcast().
+
+    def audience(self):
+        """The counts, segments, topics, sender address and footer address in one call."""
+        return self._req("GET", "/v1/audience")
+
+    def contacts(self, q=None, segment=None, status=None, limit=None, offset=None):
+        """List contacts, newest first. q searches email and name, segment is a seg_... id, status is
+        "subscribed" or "unsubscribed"; limit is at most 200 (default 50).
+        Returns {contacts, total, limit, offset}."""
+        p = {}
+        if q: p["q"] = q
+        if segment: p["segment"] = _require_id("segment", segment, "contacts: segment")
+        if status: p["status"] = status
+        if limit is not None: p["limit"] = limit
+        if offset is not None: p["offset"] = offset
+        return self._req("GET", "/v1/audience/contacts" + ("?" + urlencode(p) if p else ""))
+
+    def add_contacts(self, contacts=None, emails=None, segment_id=None, source=None, consent=None):
+        """Add contacts, up to 5,000 in one call. Give contacts (dicts like {"email", "first_name",
+        "last_name", "properties"}, or plain addresses) or emails (one str with commas, spaces or new lines
+        between addresses, or a list). segment_id also puts them in that segment. Someone already on the
+        list has their name and properties updated, and an unsubscribe is never undone. source is "api"
+        (the default), "manual" or "import".
+
+        A list brought in from elsewhere (source "import", or more than 25 contacts in one call) needs
+        consent: a sentence saying where the addresses came from and how they agreed to hear from you.
+        Returns {added, updated, over_limit, invalid, invalid_more, limit, contact_ids}."""
+        if emails is not None and not isinstance(emails, str):
+            emails = ",".join(emails)
+        return self._req("POST", "/v1/audience/contacts", self._drop_none({
+            "contacts": list(contacts) if contacts is not None else None, "emails": emails,
+            "segment_id": _require_id("segment", segment_id, "add_contacts: segment_id") if segment_id is not None else None,
+            "source": source, "consent": consent,
+        }))
+
+    def get_contact(self, contact_id):
+        """One contact, with the segments it is in and the topics it opted out of. Returns {contact}."""
+        return self._req("GET", "/v1/audience/contacts/" + _seg("contact", contact_id, "contact_id"))
+
+    def update_contact(self, contact_id, first_name=None, last_name=None, properties=None, subscribed=None):
+        """Change a contact: first_name, last_name, properties (replaces them all) and subscribed (True or
+        False). Arguments left out keep their value; pass "" to clear a name. Returns {contact}."""
+        return self._req("PATCH", "/v1/audience/contacts/" + _seg("contact", contact_id, "contact_id"),
+                         self._drop_none({"first_name": first_name, "last_name": last_name, "properties": properties, "subscribed": subscribed}))
+
+    def delete_contact(self, contact_id):
+        """Delete a contact. Returns {action: "delete", changed, asked}."""
+        return self._req("DELETE", "/v1/audience/contacts/" + _seg("contact", contact_id, "contact_id"))
+
+    def bulk_contacts(self, action, contact_ids, segment_id=None, topic_id=None):
+        """One action over many contacts (up to 5,000). action is "add_to_segment" or "remove_from_segment"
+        (with segment_id), "subscribe_topic" or "unsubscribe_topic" (with topic_id), "subscribe",
+        "unsubscribe" or "delete". Returns {action, changed, asked}."""
+        if isinstance(contact_ids, str) or not contact_ids:
+            raise ValueError("bulk_contacts: contact_ids must be a list of contact ids")
+        return self._req("POST", "/v1/audience/contacts/bulk", self._drop_none({
+            "action": action,
+            "contact_ids": [_require_id("contact", c, "bulk_contacts: contact_ids") for c in contact_ids],
+            "segment_id": _require_id("segment", segment_id, "bulk_contacts: segment_id") if segment_id is not None else None,
+            "topic_id": _require_id("topic", topic_id, "bulk_contacts: topic_id") if topic_id is not None else None,
+        }))
+
+    def segments(self):
+        """This workspace's segments, each with how many contacts are in it. Returns {segments}."""
+        return self._req("GET", "/v1/audience/segments")
+
+    def create_segment(self, name):
+        """Create a segment. Names are 1-60 characters and unique in the workspace (case does not matter).
+        Returns {segment}."""
+        return self._req("POST", "/v1/audience/segments", {"name": name})
+
+    def rename_segment(self, segment_id, name):
+        """Rename a segment. Returns {segment}."""
+        return self._req("PATCH", "/v1/audience/segments/" + _seg("segment", segment_id, "segment_id"), {"name": name})
+
+    def delete_segment(self, segment_id):
+        """Delete a segment. Its contacts stay on the list. Returns {deleted}."""
+        return self._req("DELETE", "/v1/audience/segments/" + _seg("segment", segment_id, "segment_id"))
+
+    def topics(self):
+        """This workspace's topics, each with how many contacts opted out of it. Everyone subscribed receives
+        a topic until they opt out of it. Returns {topics}."""
+        return self._req("GET", "/v1/audience/topics")
+
+    def create_topic(self, name, description=None):
+        """Create a topic. Returns {topic}."""
+        return self._req("POST", "/v1/audience/topics", self._drop_none({"name": name, "description": description}))
+
+    def update_topic(self, topic_id, name=None, description=None):
+        """Change a topic's name or description (pass "" to clear the description). Returns {topic}."""
+        return self._req("PATCH", "/v1/audience/topics/" + _seg("topic", topic_id, "topic_id"), self._drop_none({"name": name, "description": description}))
+
+    def delete_topic(self, topic_id):
+        """Delete a topic. Returns {deleted}."""
+        return self._req("DELETE", "/v1/audience/topics/" + _seg("topic", topic_id, "topic_id"))
+
+    def broadcasts(self):
+        """Every broadcast of this workspace, newest first. Returns {broadcasts}."""
+        return self._req("GET", "/v1/audience/broadcasts")
+
+    def get_broadcast(self, broadcast_id):
+        """One broadcast with its totals, what still stands in the way of sending it ("problems"), and the
+        addresses that bounced, complained or failed ("trouble"). Returns {broadcast, trouble}."""
+        return self._req("GET", "/v1/audience/broadcasts/" + _seg("broadcast", broadcast_id, "broadcast_id"))
+
+    def create_broadcast(self, name=None, subject=None, body=None, html=None, from_name=None, target=None):
+        """Write a broadcast as a draft. body is plain text; html is an optional formatted version. target
+        says who it is for: {"kind": "all"} (the default), {"kind": "segment", "segment_id": ...} or
+        {"kind": "topic", "topic_id": ...}. {{first_name}}, {{last_name}}, {{email}} and any custom property
+        are filled in for each person; {{first_name|there}} says what to write when it is empty.
+        Returns {broadcast}, whose "problems" lists what still stands in the way of sending it."""
+        return self._req("POST", "/v1/audience/broadcasts", self._drop_none({"name": name, "subject": subject, "body": body, "html": html, "from_name": from_name, "target": target}))
+
+    def update_broadcast(self, broadcast_id, name=None, subject=None, body=None, html=None, from_name=None, target=None):
+        """Change a draft: the same arguments as create_broadcast(), and those left out keep their value
+        (pass "" to clear name, html or from_name). A change after request_broadcast() makes it a draft
+        again, so it has to be asked for again. Returns {broadcast}."""
+        return self._req("PATCH", "/v1/audience/broadcasts/" + _seg("broadcast", broadcast_id, "broadcast_id"),
+                         self._drop_none({"name": name, "subject": subject, "body": body, "html": html, "from_name": from_name, "target": target}))
+
+    def delete_broadcast(self, broadcast_id):
+        """Delete a draft, or a broadcast still awaiting approval. One that is scheduled, sending or sent
+        raises PulrError 409. Returns {deleted}."""
+        return self._req("DELETE", "/v1/audience/broadcasts/" + _seg("broadcast", broadcast_id, "broadcast_id"))
+
+    def preview_broadcast(self, broadcast_id):
+        """What one recipient would get: {subject, text, html, from, to, recipients, problems}."""
+        return self._req("GET", "/v1/audience/broadcasts/" + _seg("broadcast", broadcast_id, "broadcast_id") + "/preview")
+
+    def request_broadcast(self, broadcast_id, scheduled_at=None):
+        """Ask for a broadcast to be sent. An API key cannot send one: the broadcast becomes
+        "awaiting_approval" and the workspace owner sends it from the dashboard, after confirming the list
+        asked to hear from them. scheduled_at (an ISO date and time) is the time asked for. A broadcast that
+        is not ready (no inbox, no postal address, no subject, no message or nobody to receive it) raises
+        PulrError 409 broadcast_not_ready. Returns {broadcast, status: "awaiting_approval"}."""
+        return self._req("POST", "/v1/audience/broadcasts/" + _seg("broadcast", broadcast_id, "broadcast_id") + "/send",
+                         self._drop_none({"scheduled_at": scheduled_at}))
 
 
 def verify_receipt(receipt_response, public_key_pem=None, expected_sha256=None, expected_artifact_id=None):

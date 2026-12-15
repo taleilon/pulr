@@ -26,6 +26,10 @@ const ID = {
   thread: { re: /^(?:em|dr)_[a-f0-9]{32}$/, example: 'the thread_id of an email (em_… or dr_…)' },
   delivery: { re: /^msg_[a-f0-9]{8,40}$/, example: 'msg_…' },
   folder: { re: /^fld_[a-f0-9]{16}$/, example: 'fld_ followed by 16 hex characters' },
+  contact: { re: /^con_[a-f0-9]{16}$/, example: 'con_ followed by 16 hex characters' },
+  segment: { re: /^seg_[a-f0-9]{16}$/, example: 'seg_ followed by 16 hex characters' },
+  topic: { re: /^top_[a-f0-9]{16}$/, example: 'top_ followed by 16 hex characters' },
+  broadcast: { re: /^bc_[a-f0-9]{16}$/, example: 'bc_ followed by 16 hex characters' },
 }
 function requireId(kind, value, name) {
   const v = typeof value === 'string' ? value.trim() : ''
@@ -33,6 +37,27 @@ function requireId(kind, value, name) {
   return v
 }
 const seg = (kind, value, name) => encodeURIComponent(requireId(kind, value, name))
+// A contact's fields as the API names them (first_name, last_name); firstName and lastName are accepted too.
+const contactFields = c => {
+  if (!c || typeof c !== 'object') return c
+  const { firstName, lastName, ...rest } = c
+  return { ...rest, first_name: firstName !== undefined ? firstName : c.first_name, last_name: lastName !== undefined ? lastName : c.last_name }
+}
+// A broadcast's fields for POST and PATCH: only what was given is sent, so a PATCH leaves the rest as it is.
+const broadcastFields = (b = {}) => ({ name: b.name, subject: b.subject, body: b.body, html: b.html, from_name: b.fromName !== undefined ? b.fromName : b.from_name, target: b.target })
+// When an email should leave: a Date is sent as its ISO time, a string as it is (ISO 8601 with a zone).
+// undefined leaves the field out; null is passed on, and clears the time where the API allows it.
+const sendAtValue = v => {
+  if (!(v instanceof Date)) return v
+  if (Number.isNaN(v.getTime())) throw new Error('sendAt is not a valid date')
+  return v.toISOString()
+}
+// The Idempotency-Key header: 1 to 256 printable ASCII characters, no spaces.
+const idempotencyHeader = key => {
+  if (key == null) return undefined
+  if (typeof key !== 'string' || !/^[\x21-\x7e]{1,256}$/.test(key)) throw new Error('idempotencyKey must be 1 to 256 printable ASCII characters with no spaces')
+  return { 'idempotency-key': key }
+}
 
 const keyFingerprint = publicKey =>
   'ak_' + crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
@@ -118,15 +143,15 @@ export class PulrClient {
     return { key: keyFingerprint(crypto.createPublicKey(priv)), sig_b64: sig.toString('base64') }
   }
 
-  /** Authenticated request. `raw: true` returns the body as a Buffer regardless of content-type. */
-  async #req(method, p, body, { raw = false } = {}) {
+  /** Authenticated request. `raw: true` returns the body as a Buffer regardless of content-type; `headers` are added to the request. */
+  async #req(method, p, body, { raw = false, headers } = {}) {
     const payload = body === undefined ? undefined : JSON.stringify(body)
     const url = this.baseUrl + p
     let r
     try {
       r = await fetch(url, {
         method,
-        headers: { authorization: `Bearer ${this.apiKey}`, ...(payload !== undefined ? { 'content-type': 'application/json' } : {}) },
+        headers: { ...headers, authorization: `Bearer ${this.apiKey}`, ...(payload !== undefined ? { 'content-type': 'application/json' } : {}) },
         body: payload,
       })
     } catch (err) {
@@ -174,24 +199,27 @@ export class PulrClient {
   /** Plain text by default; `{ html: true }` also returns the sanitized HTML version (null when the email has none). */
   mailRead(messageId, { html = false } = {}) { return this.#req('GET', '/v1/email/messages/' + seg('email', messageId, 'messageId') + (html ? '?include=html' : '')) }
   mailStatus() { return this.#req('GET', '/v1/email/drafts') }
-  /** Reply to a message. `submit: true` freezes it for sending (sent at once if the owner's policy allows). */
-  async mailDraftReply({ messageId, text, html, artifactIds, fileDelivery, submit = false }) {
-    const saved = await this.#req('POST', '/v1/email/drafts', { message_id: requireId('email', messageId, 'messageId'), text, html, artifact_ids: artifactIds, file_delivery: fileDelivery })
+  /** Reply to a message. `submit: true` freezes it for sending (sent at once if the owner's policy allows).
+   *  `sendAt` (a Date, or an ISO 8601 string with a zone, up to 30 days ahead) is when it should leave once submitted. */
+  async mailDraftReply({ messageId, text, html, artifactIds, fileDelivery, sendAt, submit = false }) {
+    const saved = await this.#req('POST', '/v1/email/drafts', { message_id: requireId('email', messageId, 'messageId'), text, html, artifact_ids: artifactIds, file_delivery: fileDelivery, send_at: sendAtValue(sendAt) })
     return submit ? this.mailRequestApproval(saved.draft.id, saved.draft.revision) : saved
   }
-  /** Write a new email (to + cc ≤ 10). Files go as links, or as attachments with fileDelivery: 'attach'. */
-  async mailCompose({ to, cc, subject, text, html, artifactIds, fileDelivery, submit = false }) {
-    const saved = await this.#req('POST', '/v1/email/drafts', { to, cc, subject, text, html, artifact_ids: artifactIds, file_delivery: fileDelivery })
+  /** Write a new email (to + cc ≤ 10). Files go as links, or as attachments with fileDelivery: 'attach'.
+   *  `sendAt` (a Date, or an ISO 8601 string with a zone, up to 30 days ahead) is when it should leave once submitted. */
+  async mailCompose({ to, cc, subject, text, html, artifactIds, fileDelivery, sendAt, submit = false }) {
+    const saved = await this.#req('POST', '/v1/email/drafts', { to, cc, subject, text, html, artifact_ids: artifactIds, file_delivery: fileDelivery, send_at: sendAtValue(sendAt) })
     return submit ? this.mailRequestApproval(saved.draft.id, saved.draft.revision) : saved
   }
-  /** Edit a draft (fields left out keep their value) and reset its approval. */
-  mailUpdateDraft(draftId, { revision, text, html, to, cc, subject, artifactIds, fileDelivery }) { return this.#req('PUT', '/v1/email/drafts/' + seg('draft', draftId, 'draftId'), { revision, text, html, to, cc, subject, artifact_ids: artifactIds, file_delivery: fileDelivery }) }
+  /** Edit a draft (fields left out keep their value) and reset its approval. `sendAt: null` clears the send time. */
+  mailUpdateDraft(draftId, { revision, text, html, to, cc, subject, artifactIds, fileDelivery, sendAt }) { return this.#req('PUT', '/v1/email/drafts/' + seg('draft', draftId, 'draftId'), { revision, text, html, to, cc, subject, artifact_ids: artifactIds, file_delivery: fileDelivery, send_at: sendAtValue(sendAt) }) }
   /** Custom email domains (needs the "manage" email permission). */
   /** `returnPath` is one DNS label for the bounce subdomain (default "bounce"), e.g. "send" for send.<domain>. */
   mailAddDomain(domain, { returnPath } = {}) { return this.#req('POST', '/v1/mailbox/domains', { domain, ...(returnPath ? { return_path: returnPath } : {}) }) }
   mailCheckDomain(domain) { return this.#req('POST', '/v1/mailbox/domains/' + encodeURIComponent(domain) + '/check', {}) }
   mailRemoveDomain(domain) { return this.#req('DELETE', '/v1/mailbox/domains/' + encodeURIComponent(domain)) }
-  mailRequestApproval(draftId, revision) { return this.#req('POST', '/v1/email/drafts/' + seg('draft', draftId, 'draftId') + '/request-approval', { revision }) }
+  /** Send a draft. `sendAt` sets when it should leave (a Date or an ISO 8601 string with a zone); null clears a time the draft had; left out, the draft's own time stands. */
+  mailRequestApproval(draftId, revision, { sendAt } = {}) { return this.#req('POST', '/v1/email/drafts/' + seg('draft', draftId, 'draftId') + '/request-approval', { revision, send_at: sendAtValue(sendAt) }) }
   async downloadMailAttachment(messageId, attachmentId) {
     const { message } = await this.mailRead(messageId)
     const attachment = message.attachments.find(a => a.id === attachmentId)
@@ -356,7 +384,12 @@ export class PulrClient {
   /** Mint a new address; the old one stops working immediately (irreversible). */
   rotateAddress() { return this.#req('POST', '/v1/workspaces/address', { rotate: true }) }
 
-  /** New capability URL with its own TTL/limits/restrictions. */
+  /**
+   * New capability URL with its own TTL/limits/restrictions.
+   * `approval: true` keeps every link to this file closed until the workspace owner approves it; the answer's
+   * `approval` says where that stands ('pending', 'approved', 'rejected', or null when the file is not held).
+   * A file that was already approved or rejected keeps its decision.
+   */
   share(artifactId, opts = {}) {
     return this.#req('POST', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}/share`, {
       expires_in: opts.expiresIn,
@@ -364,8 +397,13 @@ export class PulrClient {
       recipient: opts.recipient,
       restrictions: opts.restrictions,
       notify: opts.notify,
+      approval: opts.approval === true || undefined,
     })
   }
+
+  /** Every link this file has, working or ended, newest first: what each allows, what is left of it and its
+   *  status ('active', 'expired', 'used_up' or 'revoked'). Returns {artifact_id, approval, links}. */
+  links(artifactId) { return this.#req('GET', `/v1/artifacts/${seg('artifact', artifactId, 'artifactId')}/links`) }
 
   /** List files. Defaults to the key's own workspace; pass workspaceId to read a
    *  sibling workspace on the same account (needs an account-scoped key).
@@ -491,8 +529,67 @@ export class PulrClient {
 
   whoami() { return this.#req('GET', '/v1/whoami') }
 
+  /**
+   * An agent opens a workspace and an email inbox for itself: no account and no API key needed, so this is a
+   * static call. `username` (3 to 40 characters: lowercase letters, digits, single hyphens) becomes the workspace
+   * name and the first part of the inbox address. The answer carries `api_key`, shown once: store it, then use
+   * `new PulrClient({ apiKey })`. Until a person stands behind the workspace it is receive-only: it reads email,
+   * writes drafts and keeps private files, but sends nothing and makes no file links. Pass `humanEmail` (or call
+   * agentHuman() later) to have that person emailed a six-digit code for agentVerify(); or they paste the key at
+   * `claim_url` while signed in.
+   */
+  static async signUp({ username, humanEmail, baseUrl = 'https://pulr.ai' } = {}) {
+    if (typeof username !== 'string' || !username.trim()) throw new Error('signUp: username required')
+    const url = String(baseUrl).replace(/\/$/, '') + '/v1/agent/sign-up'
+    let r
+    try {
+      r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: username.trim(), ...(humanEmail ? { human_email: humanEmail } : {}) }) })
+    } catch (err) {
+      throw networkError(err, 'POST', url)
+    }
+    const { text, data } = await parseBody(r)
+    if (!r.ok || typeof data === 'string') throw httpError(r.status, data, text, r.statusText)
+    return data
+  }
+
+  /**
+   * Where this workspace stands with its owner: `status` is 'receive_only', 'awaiting_code' or 'verified' (also the
+   * answer for a workspace a person created), with the inbox, `limits` (who it may email, whether it may make file
+   * links), `claim_url` while nobody owns it, and `warmup` during the first week after verification.
+   */
+  agent() { return this.#req('GET', '/v1/agent') }
+
+  /**
+   * Name the person this agent works for, on a workspace it opened with signUp(). They are emailed a six-digit code
+   * (good for 24 hours) for agentVerify(); until then the agent may email only them. Naming someone else replaces
+   * the earlier name, twice at most.
+   */
+  agentHuman(humanEmail) { return this.#req('POST', '/v1/agent/human', { human_email: humanEmail }) }
+
+  /** Finish sign-up with the code the human was emailed. The workspace becomes theirs and the receive-only limits end. */
+  agentVerify(otpCode) { return this.#req('POST', '/v1/agent/verify', { otp_code: String(otpCode) }) }
+
   /** Storage and activity counters for this workspace. */
   usage() { return this.#req('GET', '/v1/usage') }
+
+  /**
+   * How this workspace's email is doing over a period, with its files and API use beside it. Counts and rates only.
+   * `period` is '24h' (by the hour), '7d' (the default), '15d', '30d' or '90d' (by UTC day); or give `from` and `to`
+   * as dates like '2026-11-29'. `domain` narrows to one sending domain and `event` to one count (sent, delivered,
+   * delayed, bounced, complained, rejected, failed, received). A period longer than the plan keeps is cut to
+   * `history_days`, and `period.clamped` says so. `email.reputation` holds the bounce and complaint rates of the
+   * last 7 days and lists in `over` the ones past the review line.
+   */
+  metrics({ period, from, to, domain, event } = {}) {
+    const q = new URLSearchParams()
+    if (period) q.set('period', String(period))
+    if (from) q.set('from', String(from))
+    if (to) q.set('to', String(to))
+    if (domain) q.set('domain', String(domain))
+    if (event) q.set('event', String(event))
+    const qs = q.toString()
+    return this.#req('GET', `/v1/metrics${qs ? '?' + qs : ''}`)
+  }
 
   /**
    * Workspace audit log, newest first: audit({ limit, offset }) → {events, total, limit, offset}.
@@ -518,16 +615,22 @@ export class PulrClient {
 
   // ---- sending in one call
   /** Write an email and send it in one request. Resolves to `{ id, status, … }`: status is "queued", or "awaiting_approval" (with `review_url`) when the
-   *  workspace owner reviews outgoing mail. Pass `replyToMessageId` instead of `to` and `subject` to answer an email in its thread. */
-  mailSend({ to, cc, subject, text, html, artifactIds, fileDelivery, replyToMessageId } = {}) {
+   *  workspace owner reviews outgoing mail. Pass `replyToMessageId` instead of `to` and `subject` to answer an email in its thread.
+   *  `sendAt` (a Date, or an ISO 8601 string with a zone, in the future and at most 30 days ahead) sends it later: status is then "scheduled", with `send_at`.
+   *  `idempotencyKey` (1 to 256 printable ASCII characters, no spaces) makes the call safe to repeat: for 24 hours the same key with the same email
+   *  returns the email already made instead of sending another; with a different email it answers 409 `idempotency_key_reused`. */
+  mailSend({ to, cc, subject, text, html, artifactIds, fileDelivery, replyToMessageId, sendAt, idempotencyKey } = {}) {
     const list = v => v == null || Array.isArray(v) ? v : [v]
-    return this.#req('POST', '/v1/emails', { ...(replyToMessageId ? { reply_to_message_id: requireId('email', replyToMessageId, 'replyToMessageId') } : { to: list(to), cc: list(cc), subject }), text, html, artifact_ids: artifactIds, file_delivery: fileDelivery })
+    return this.#req('POST', '/v1/emails', { ...(replyToMessageId ? { reply_to_message_id: requireId('email', replyToMessageId, 'replyToMessageId') } : { to: list(to), cc: list(cc), subject }), text, html, artifact_ids: artifactIds, file_delivery: fileDelivery, send_at: sendAtValue(sendAt) }, { headers: idempotencyHeader(idempotencyKey) })
   }
+  /** Take back an email that has not left yet (a scheduled one, or one still queued). It becomes a draft again.
+   *  Resolves to `{ id, status: 'cancelled', thread_id }`; 409 `email_not_queued` when there is nothing to take back. */
+  mailCancelSend(emailId) { return this.#req('POST', '/v1/emails/' + seg('draft', emailId, 'emailId') + '/cancel', {}) }
   /** Archive a conversation (by the thread_id of any email in it): reversible, deletes nothing. Needs the "manage" email permission. */
   mailArchive(threadId) { return this.#req('POST', '/v1/email/threads/' + seg('thread', threadId, 'threadId') + '/folder', { folder: 'archive' }) }
   /** Move an archived conversation back to the inbox. */
   mailUnarchive(threadId) { return this.#req('POST', '/v1/email/threads/' + seg('thread', threadId, 'threadId') + '/folder', { folder: 'inbox' }) }
-  /** Where one sent email is now: queued, submitted, delivered, bounced… */
+  /** Where one sent email is now: scheduled (with `send_at`), queued, submitted, delivered, bounced… */
   mailSendStatus(emailId) { return this.#req('GET', '/v1/emails/' + seg('draft', emailId, 'emailId')) }
 
   // ---- the workspace's plan, its limits and what has been used
@@ -550,6 +653,130 @@ export class PulrClient {
   webhookDelivery(webhookId, deliveryId) { return this.#req('GET', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/deliveries/' + seg('delivery', deliveryId, 'deliveryId')) }
   /** Sends a stored delivery again, as a new message with the same payload. */
   webhookReplay(webhookId, deliveryId) { return this.#req('POST', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/deliveries/' + seg('delivery', deliveryId, 'deliveryId') + '/replay', {}) }
+
+  // ---- Audience: saved contacts, the segments and topics they belong to, and broadcasts (one email to many of them).
+  // An API key manages the list and prepares broadcasts. It cannot send one: see requestBroadcast().
+  /** The counts, segments, topics, sender address and footer address in one call. */
+  audience() { return this.#req('GET', '/v1/audience') }
+
+  /** List contacts, newest first. `q` searches email and name, `segment` is a seg_… id, `status` is 'subscribed' or
+   *  'unsubscribed'; limit is at most 200 (default 50). Returns {contacts, total, limit, offset}. */
+  contacts({ q, segment, status, limit, offset } = {}) {
+    const p = new URLSearchParams()
+    if (q) p.set('q', String(q))
+    if (segment) p.set('segment', requireId('segment', segment, 'contacts: segment'))
+    if (status) p.set('status', String(status))
+    if (limit != null) p.set('limit', String(limit))
+    if (offset != null) p.set('offset', String(offset))
+    const qs = p.toString()
+    return this.#req('GET', `/v1/audience/contacts${qs ? '?' + qs : ''}`)
+  }
+
+  /**
+   * Add contacts, up to 5,000 in one call. Give `contacts` (records like {email, first_name, last_name, properties},
+   * or plain addresses) or `emails` (one text with commas, spaces or new lines between addresses, or a list).
+   * `segmentId` also puts them in that segment. Someone already on the list has their name and properties
+   * updated, and an unsubscribe is never undone. `source` is 'api' (the default), 'manual' or 'import'.
+   * A list brought in from elsewhere (source 'import', or more than 25 contacts in one call) needs `consent`:
+   * a sentence saying where the addresses came from and how they agreed to hear from you.
+   * Returns {added, updated, over_limit, invalid, invalid_more, limit, contact_ids}.
+   */
+  addContacts({ contacts, emails, segmentId, source, consent } = {}) {
+    return this.#req('POST', '/v1/audience/contacts', {
+      contacts: Array.isArray(contacts) ? contacts.map(contactFields) : contacts,
+      emails: Array.isArray(emails) ? emails.join(',') : emails,
+      segment_id: segmentId == null ? undefined : requireId('segment', segmentId, 'addContacts: segmentId'),
+      source,
+      consent,
+    })
+  }
+
+  /** One contact, with the segments it is in and the topics it opted out of. Returns {contact}. */
+  getContact(contactId) { return this.#req('GET', `/v1/audience/contacts/${seg('contact', contactId, 'contactId')}`) }
+
+  /** Change a contact: first_name, last_name, properties (replaces them all) and subscribed (true or false).
+   *  Fields left out keep their value. Returns {contact}. */
+  updateContact(contactId, patch = {}) { return this.#req('PATCH', `/v1/audience/contacts/${seg('contact', contactId, 'contactId')}`, contactFields(patch)) }
+
+  /** Delete a contact. Returns {action: 'delete', changed, asked}. */
+  deleteContact(contactId) { return this.#req('DELETE', `/v1/audience/contacts/${seg('contact', contactId, 'contactId')}`) }
+
+  /**
+   * One action over many contacts (up to 5,000). `action` is 'add_to_segment' or 'remove_from_segment' (with
+   * `segmentId`), 'subscribe_topic' or 'unsubscribe_topic' (with `topicId`), 'subscribe', 'unsubscribe' or 'delete'.
+   * Returns {action, changed, asked}.
+   */
+  bulkContacts({ action, contactIds, segmentId, topicId } = {}) {
+    if (!Array.isArray(contactIds) || !contactIds.length) throw new Error('bulkContacts: contactIds must be a list of contact ids')
+    return this.#req('POST', '/v1/audience/contacts/bulk', {
+      action,
+      contact_ids: contactIds.map(id => requireId('contact', id, 'bulkContacts: contactIds')),
+      segment_id: segmentId == null ? undefined : requireId('segment', segmentId, 'bulkContacts: segmentId'),
+      topic_id: topicId == null ? undefined : requireId('topic', topicId, 'bulkContacts: topicId'),
+    })
+  }
+
+  /** This workspace's segments, each with how many contacts are in it. Returns {segments}. */
+  segments() { return this.#req('GET', '/v1/audience/segments') }
+
+  /** Create a segment. Names are 1–60 characters and unique in the workspace (case does not matter). Returns {segment}. */
+  createSegment(name) { return this.#req('POST', '/v1/audience/segments', { name }) }
+
+  /** Rename a segment. Returns {segment}. */
+  renameSegment(segmentId, name) { return this.#req('PATCH', `/v1/audience/segments/${seg('segment', segmentId, 'segmentId')}`, { name }) }
+
+  /** Delete a segment. Its contacts stay on the list. Returns {deleted}. */
+  deleteSegment(segmentId) { return this.#req('DELETE', `/v1/audience/segments/${seg('segment', segmentId, 'segmentId')}`) }
+
+  /** This workspace's topics, each with how many contacts opted out of it. Everyone subscribed receives a topic
+   *  until they opt out of it. Returns {topics}. */
+  topics() { return this.#req('GET', '/v1/audience/topics') }
+
+  /** Create a topic. Returns {topic}. */
+  createTopic({ name, description } = {}) { return this.#req('POST', '/v1/audience/topics', { name, description }) }
+
+  /** Change a topic's name or description. Returns {topic}. */
+  updateTopic(topicId, patch = {}) { return this.#req('PATCH', `/v1/audience/topics/${seg('topic', topicId, 'topicId')}`, { name: patch.name, description: patch.description }) }
+
+  /** Delete a topic. Returns {deleted}. */
+  deleteTopic(topicId) { return this.#req('DELETE', `/v1/audience/topics/${seg('topic', topicId, 'topicId')}`) }
+
+  /** Every broadcast of this workspace, newest first. Returns {broadcasts}. */
+  broadcasts() { return this.#req('GET', '/v1/audience/broadcasts') }
+
+  /** One broadcast with its totals, what still stands in the way of sending it (`problems`), and the addresses
+   *  that bounced, complained or failed (`trouble`). Returns {broadcast, trouble}. */
+  getBroadcast(broadcastId) { return this.#req('GET', `/v1/audience/broadcasts/${seg('broadcast', broadcastId, 'broadcastId')}`) }
+
+  /**
+   * Write a broadcast as a draft. `body` is plain text; `html` is an optional formatted version. `target` says who
+   * it is for: {kind: 'all'} (the default), {kind: 'segment', segment_id} or {kind: 'topic', topic_id}.
+   * {{first_name}}, {{last_name}}, {{email}} and any custom property are filled in for each person;
+   * {{first_name|there}} says what to write when it is empty. Returns {broadcast}, whose `problems` lists what
+   * still stands in the way of sending it.
+   */
+  createBroadcast({ name, subject, body, html, fromName, target } = {}) { return this.#req('POST', '/v1/audience/broadcasts', broadcastFields({ name, subject, body, html, fromName, target })) }
+
+  /** Change a draft: the same fields as createBroadcast(), and those left out keep their value. A change after
+   *  requestBroadcast() makes it a draft again, so it has to be asked for again. Returns {broadcast}. */
+  updateBroadcast(broadcastId, patch = {}) { return this.#req('PATCH', `/v1/audience/broadcasts/${seg('broadcast', broadcastId, 'broadcastId')}`, broadcastFields(patch)) }
+
+  /** Delete a draft, or a broadcast still awaiting approval. One that is scheduled, sending or sent answers 409. Returns {deleted}. */
+  deleteBroadcast(broadcastId) { return this.#req('DELETE', `/v1/audience/broadcasts/${seg('broadcast', broadcastId, 'broadcastId')}`) }
+
+  /** What one recipient would get: {subject, text, html, from, to, recipients, problems}. */
+  previewBroadcast(broadcastId) { return this.#req('GET', `/v1/audience/broadcasts/${seg('broadcast', broadcastId, 'broadcastId')}/preview`) }
+
+  /**
+   * Ask for a broadcast to be sent. An API key cannot send one: the broadcast becomes 'awaiting_approval' and the
+   * workspace owner sends it from the dashboard, after confirming the list asked to hear from them.
+   * `scheduledAt` (a date and time) is the time asked for. A broadcast that is not ready (no inbox, no postal
+   * address, no subject, no message or nobody to receive it) answers 409 `broadcast_not_ready`.
+   * Returns {broadcast, status: 'awaiting_approval'}.
+   */
+  requestBroadcast(broadcastId, { scheduledAt } = {}) {
+    return this.#req('POST', `/v1/audience/broadcasts/${seg('broadcast', broadcastId, 'broadcastId')}/send`, { scheduled_at: scheduledAt })
+  }
 }
 
 /**

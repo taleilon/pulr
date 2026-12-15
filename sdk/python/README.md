@@ -38,7 +38,7 @@ from pulr.langchain_tool import pulr_tools
 tools = pulr_tools(PulrClient())  # pulr_upload / pulr_fetch_capability / pulr_share StructuredTools
 ```
 
-Full API: `upload`, `get`, `download`, `delete_artifact`, `fetch_capability`, `share`, `list`, `revoke`, `receipt` / `verify_receipt` / `fetch_receipt_key` / `verify_receipt_with_server_key`, `whoami`, `usage`, `audit` / `artifact_audit`, `create_key`, `set_webhook`, `register_agent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `set_address`, `rotate_address`) workspaces (`workspaces`, `create_workspace`, `update_workspace`, `delete_workspace`) and Pulr Drive folders (`folders`, `create_folder`, `rename_folder`, `delete_folder`, `move`). Errors are `PulrError` with `.status`, `.code`, `.body`. `fetch_capability` accepts only `http(s)` capability URLs on the client's own host unless `allow_any_host=True` (never `file://`), and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app).
+Full API: `upload`, `get`, `download`, `delete_artifact`, `fetch_capability`, `share`, `list`, `revoke`, `receipt` / `verify_receipt` / `fetch_receipt_key` / `verify_receipt_with_server_key`, `whoami`, `usage`, `audit` / `artifact_audit`, `create_key`, `set_webhook`, `register_agent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `set_address`, `rotate_address`) workspaces (`workspaces`, `create_workspace`, `update_workspace`, `delete_workspace`) Pulr Drive folders (`folders`, `create_folder`, `rename_folder`, `delete_folder`, `move`), a file's links (`links`), `metrics`, and Audience (contacts, segments, topics and broadcasts, below). Errors are `PulrError` with `.status`, `.code`, `.body`. `fetch_capability` accepts only `http(s)` capability URLs on the client's own host unless `allow_any_host=True` (never `file://`), and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app).
 
 ## Email (0.6.0)
 
@@ -140,3 +140,95 @@ pulr.accept(offer["offer_id"], folder=None)               # or keep it out of an
 ```
 
 Artifacts carry `folder_id` (or `None`). Folder ids are checked client-side (`fld_` + 16 hex characters, `ValueError` otherwise); an id that is not one of that workspace's folders raises `PulrError` 404 `folder_not_found`, a name already in use 409 `folder_name_taken`.
+
+## Links on a file, and metrics (0.9.0)
+
+```python
+# every link a file has, working or ended, newest first
+found = pulr.links(artifact["artifact_id"])
+# found["links"][0]: {"capability_url", "status": "active" | "expired" | "used_up" | "revoked", "created_at",
+#                     "expires_at", "max_downloads", "downloads", "downloads_left", "recipient", "restrictions", "revoked"}
+
+# a link that stays closed until the workspace owner approves the file
+held = pulr.share(artifact["artifact_id"], approval=True)   # held["approval"]: "pending"
+
+# how the workspace's email is doing
+m = pulr.metrics(period="30d")                               # "24h", "7d" (default), "15d", "30d" or "90d"
+m["email"]["totals"]["sent"]                                 # also delivered, bounced, complained...
+m["email"]["rates"]["bounce"]                                # percent of emails sent; None when nothing was sent
+if m["email"]["reputation"]["over"]:
+    ...                                                      # a bounce or complaint rate is past the review line: stop and look
+```
+
+`share()` answers with `approval` (`"pending"`, `"approved"`, `"rejected"`, or `None` when the file is not held). A file that was already approved or rejected keeps its decision.
+
+`metrics()` also takes `date_from` and `date_to` as dates like `"2026-11-29"` instead of `period` (a single day is counted by the hour), `domain` for one sending domain, and `event` for one count (`sent`, `delivered`, `delayed`, `bounced`, `complained`, `rejected`, `failed`, `received`). How far back a workspace can look comes from its plan (`history_days`); a longer period is cut to that and `period["clamped"]` says so. `email["reputation"]` gives the bounce and complaint rates of the last 7 days whatever period you asked for. The `files` part counts uploads, link downloads, API requests and bytes out per UTC day. Opens and clicks are not tracked.
+
+## Audience: contacts, segments, topics and broadcasts (0.9.0)
+
+A workspace's saved contacts, the segments they are grouped in, the topics they can opt out of one by one, and broadcasts: one email written once and sent to many of them.
+
+```python
+segment = pulr.create_segment("Customers")["segment"]
+pulr.add_contacts(
+    contacts=[{"email": "dana@example.com", "first_name": "Dana", "properties": {"company": "Acme"}}],
+    segment_id=segment["segment_id"],
+    source="import", consent="Signed up through the form on our site",
+)
+page = pulr.contacts(q="dana", segment=segment["segment_id"])    # {"contacts", "total", "limit", "offset"}
+
+broadcast = pulr.create_broadcast(
+    subject="News for {{first_name|you}}",
+    body="Hi {{first_name|there}},\n\nHere is the news.",
+    target={"kind": "segment", "segment_id": segment["segment_id"]},   # or {"kind": "all"}, {"kind": "topic", "topic_id": ...}
+)["broadcast"]
+preview = pulr.preview_broadcast(broadcast["broadcast_id"])     # what one recipient gets; preview["problems"]
+asked = pulr.request_broadcast(broadcast["broadcast_id"])       # asked["status"]: "awaiting_approval"
+```
+
+**An API key cannot send a broadcast.** `request_broadcast()` puts it in `awaiting_approval`; the workspace owner sends it from the dashboard (now, or at a time), after confirming the list asked to hear from them. `request_broadcast(id, scheduled_at="2026-12-01T15:00:00Z")` passes on the time you ask for. A broadcast that is not ready (no inbox, no postal address in the footer, no subject, no message, or nobody to receive it) raises `PulrError` 409 `broadcast_not_ready`; `problems` on the draft and on the preview lists what is missing beforehand. Test sends, cancelling and the footer's postal address are for the owner, in the dashboard.
+
+**Where a list came from.** A list brought in from elsewhere (`source="import"`, or more than 25 contacts in one call) needs `consent`: a sentence saying where the addresses came from and how they agreed to hear from you. Without it the call raises `PulrError` 400 `consent_required`. Adding someone who is already on the list updates their name and properties and never undoes an unsubscribe. `over_limit` in the answer says how many were left out because the plan's contact limit was reached.
+
+All of it: `audience()` (counts, segments, topics, sender), `contacts(q=, segment=, status=, limit=, offset=)`, `add_contacts(contacts=, emails=, segment_id=, source=, consent=)`, `get_contact`, `update_contact(id, first_name=, last_name=, properties=, subscribed=)`, `delete_contact`, `bulk_contacts(action, contact_ids, segment_id=, topic_id=)` (`add_to_segment`, `remove_from_segment`, `subscribe_topic`, `unsubscribe_topic`, `subscribe`, `unsubscribe`, `delete`), `segments`, `create_segment(name)`, `rename_segment(id, name)`, `delete_segment`, `topics`, `create_topic(name, description=)`, `update_topic(id, name=, description=)`, `delete_topic`, `broadcasts`, `get_broadcast` (with `totals` and the addresses that bounced or complained), `create_broadcast(name=, subject=, body=, html=, from_name=, target=)`, `update_broadcast(id, ...)`, `delete_broadcast`, `preview_broadcast`, `request_broadcast`. Ids are checked client-side (`con_`, `seg_`, `top_`, `bc_` + 16 hex characters, `ValueError` otherwise). `plan()` now also carries `metrics_days` and `audience_contacts`.
+
+## An agent signs itself up (0.10.0)
+
+```python
+# no account and no key: a class method
+made = PulrClient.sign_up("research-bot", human_email="you@example.com")
+# made["api_key"] is shown once: store it. made["inbox"] is research-bot@mail.pulr.ai
+pulr = PulrClient(api_key=made["api_key"])
+
+pulr.agent()                 # {"status": "awaiting_code", "limits": {"may_email": ["you@example.com"], "file_links": False}, "claim_url": ..., ...}
+pulr.agent_verify("123456")  # the six digits you@example.com was emailed -> {"verified": True, "status": "verified", "warmup": {...}}
+```
+
+Until a person stands behind it the workspace is receive-only: it reads email, writes drafts and keeps private files, but sends nothing and makes no file links (403 `human_required`). `human_email` can be left out and given later with `agent_human(email)`; the person named is emailed a six-digit code, good for 24 hours and ten tries, and until it comes back the agent may email only them. Instead of a code, the person can paste the key at `made["claim_url"]` while signed in. Either way the workspace becomes theirs on the Free plan.
+
+`agent()` answers `receive_only`, `awaiting_code` or `verified` (also for a workspace a person created, with `self_signup: False`). For a week after verification `warmup` shows `recipients_allowed` and `recipients_used`: 3 different new recipients in the first hour, 5 in the first day, 10 in the first week. A send over that raises `PulrError` 429 `warmup_limit` and the email stays a draft.
+
+Errors (`PulrError.code`): 400 `invalid_username`, 400 `username_reserved`, 409 `username_taken`, 429 `rate_limited` or `signups_paused`; `agent_verify`: 400 `bad_code`, 400 `code_expired`, 429 `too_many_attempts`; `agent_human`: 403 `human_change_limit` after the person has been changed twice, 409 `already_verified`.
+
+## Scheduled send, cancel and idempotency keys (0.9.0)
+
+```python
+from datetime import datetime, timedelta, timezone
+
+# send later: a timezone-aware datetime, or an ISO 8601 str with a zone, in the future and at most 30 days ahead
+later = pulr.mail_send(to="customer@example.com", subject="Reminder", text="See you tomorrow.",
+                       send_at=datetime.now(timezone.utc) + timedelta(hours=1))
+# later["status"]: "scheduled" with later["send_at"], or "awaiting_approval" when the owner reviews outgoing mail
+pulr.mail_cancel_send(later["id"])                           # not sent: it is a draft again
+
+# safe to retry: the same key with the same email returns the email already made
+pulr.mail_send(to="customer@example.com", subject="Receipt 1042", text="Thank you.", idempotency_key="receipt-1042")
+```
+
+`send_at` also works on `mail_compose`, `mail_draft_reply` and `mail_update_draft` (`send_at=None` clears it; left out, the draft keeps its time). `mail_request_approval(draft_id, revision, send_at=...)` sets or clears it as the draft is sent. A `datetime` must be timezone-aware (a naive one raises `ValueError`); a str must name its zone: `"2026-12-01T09:30:00Z"` or `"2026-12-01T09:30:00-05:00"`. `mail_send_status(id)` answers `scheduled` with `send_at` until the time comes.
+
+`mail_cancel_send(email_id)` takes back an email that has not left yet and returns `{"id", "status": "cancelled", "thread_id"}`. When nothing is queued it raises `PulrError` 409 `email_not_queued`.
+
+`idempotency_key` is 1 to 256 printable ASCII characters with no spaces. A key is kept for 24 hours and belongs to the API key that used it. The same key with a different email raises `PulrError` 409 `idempotency_key_reused`.
+
+Errors: 400 `invalid_send_at` (no zone, or not in the future), 400 `send_at_too_late` (more than 30 days ahead, or after the email being answered stops being kept), 400 `invalid_idempotency_key`.

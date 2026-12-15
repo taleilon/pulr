@@ -33,7 +33,7 @@ console.log(await pulr.verifyReceiptWithServerKey(receipt))  // true (false on a
 await pulr.share(artifact.artifact_id, { maxDownloads: 1, restrictions: { allow_ips: ['10.20.0.0/16'] } })
 ```
 
-Full API: `upload`, `get`, `download`, `deleteArtifact`, `fetchCapability`, `share`, `list`, `revoke`, `receipt` / `verifyReceipt` / `fetchReceiptKey` / `verifyReceiptWithServerKey`, `whoami`, `usage`, `audit` / `artifactAudit`, `createKey`, `setWebhook`, `registerAgent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `setAddress`, `rotateAddress`) workspaces (`workspaces`, `createWorkspace`, `updateWorkspace`, `deleteWorkspace`) and Pulr Drive folders (`folders`, `createFolder`, `renameFolder`, `deleteFolder`, `move`). Errors are `PulrError`s with `status`, `code` and `body`. `fetchCapability` only follows `https` capability URLs on the client's own host unless `allowAnyHost` is set, and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app). MCP server for agent frameworks: [`mcp-server-pulr`](https://www.npmjs.com/package/mcp-server-pulr).
+Full API: `upload`, `get`, `download`, `deleteArtifact`, `fetchCapability`, `share`, `list`, `revoke`, `receipt` / `verifyReceipt` / `fetchReceiptKey` / `verifyReceiptWithServerKey`, `whoami`, `usage`, `audit` / `artifactAudit`, `createKey`, `setWebhook`, `registerAgent`, plus sealed handoff (`send`, `offer`, `inbox`, `accept`, `reject`, `address`, `setAddress`, `rotateAddress`) workspaces (`workspaces`, `createWorkspace`, `updateWorkspace`, `deleteWorkspace`) Pulr Drive folders (`folders`, `createFolder`, `renameFolder`, `deleteFolder`, `move`), a file's links (`links`), `metrics`, and Audience (contacts, segments, topics and broadcasts, below). Errors are `PulrError`s with `status`, `code` and `body`. `fetchCapability` only follows `https` capability URLs on the client's own host unless `allowAnyHost` is set, and refuses to return bytes it cannot verify. Get a workspace + key at [pulr.ai/app](https://pulr.ai/app). MCP server for agent frameworks: [`mcp-server-pulr`](https://www.npmjs.com/package/mcp-server-pulr).
 
 ## Email (0.6.0)
 
@@ -134,3 +134,92 @@ await pulr.accept(offer.offer_id, { folder: null })         // or keep it out of
 ```
 
 Artifacts carry `folder_id` (or `null`). Folder ids are checked client-side (`fld_` + 16 hex characters); an id that is not one of that workspace's folders answers 404 `folder_not_found`, a name already in use 409 `folder_name_taken`.
+
+## Links on a file, and metrics (0.9.0)
+
+```js
+// every link a file has, working or ended, newest first
+const { links, approval } = await pulr.links(artifact.artifact_id)
+// links[0]: { capability_url, status: 'active' | 'expired' | 'used_up' | 'revoked', created_at, expires_at,
+//             max_downloads, downloads, downloads_left, recipient, restrictions, revoked }
+
+// a link that stays closed until the workspace owner approves the file
+const held = await pulr.share(artifact.artifact_id, { approval: true })   // held.approval: 'pending'
+
+// how the workspace's email is doing
+const m = await pulr.metrics({ period: '30d' })             // '24h', '7d' (default), '15d', '30d' or '90d'
+m.email.totals.sent                                         // also delivered, bounced, complained…
+m.email.rates.bounce                                        // percent of emails sent; null when nothing was sent
+if (m.email.reputation.over.length) { /* a bounce or complaint rate is past the review line: stop and look */ }
+```
+
+`share()` answers with `approval` (`'pending'`, `'approved'`, `'rejected'`, or `null` when the file is not held). A file that was already approved or rejected keeps its decision.
+
+`metrics()` also takes `{ from, to }` as dates like `'2026-11-29'` instead of `period` (a single day is counted by the hour), `domain` for one sending domain, and `event` for one count (`sent`, `delivered`, `delayed`, `bounced`, `complained`, `rejected`, `failed`, `received`). How far back a workspace can look comes from its plan (`history_days`); a longer period is cut to that and `period.clamped` says so. `email.reputation` gives the bounce and complaint rates of the last 7 days whatever period you asked for. The `files` part counts uploads, link downloads, API requests and bytes out per UTC day. Opens and clicks are not tracked.
+
+## Audience: contacts, segments, topics and broadcasts (0.9.0)
+
+A workspace's saved contacts, the segments they are grouped in, the topics they can opt out of one by one, and broadcasts: one email written once and sent to many of them.
+
+```js
+const { segment } = await pulr.createSegment('Customers')
+await pulr.addContacts({
+  contacts: [{ email: 'dana@example.com', first_name: 'Dana', properties: { company: 'Acme' } }],
+  segmentId: segment.segment_id,
+  source: 'import', consent: 'Signed up through the form on our site',
+})
+const { contacts, total } = await pulr.contacts({ q: 'dana', segment: segment.segment_id })
+
+const { broadcast } = await pulr.createBroadcast({
+  subject: 'News for {{first_name|you}}',
+  body: 'Hi {{first_name|there}},\n\nHere is the news.',
+  target: { kind: 'segment', segment_id: segment.segment_id },   // or { kind: 'all' }, { kind: 'topic', topic_id }
+})
+const preview = await pulr.previewBroadcast(broadcast.broadcast_id)   // what one recipient gets; preview.problems
+const asked = await pulr.requestBroadcast(broadcast.broadcast_id)     // asked.status: 'awaiting_approval'
+```
+
+**An API key cannot send a broadcast.** `requestBroadcast()` puts it in `awaiting_approval`; the workspace owner sends it from the dashboard (now, or at a time), after confirming the list asked to hear from them. `requestBroadcast(id, { scheduledAt })` passes on the time you ask for. A broadcast that is not ready (no inbox, no postal address in the footer, no subject, no message, or nobody to receive it) answers 409 `broadcast_not_ready`; `problems` on the draft and on the preview lists what is missing beforehand. Test sends, cancelling and the footer's postal address are for the owner, in the dashboard.
+
+**Where a list came from.** A list brought in from elsewhere (`source: 'import'`, or more than 25 contacts in one call) needs `consent`: a sentence saying where the addresses came from and how they agreed to hear from you. Without it the call answers 400 `consent_required`. Adding someone who is already on the list updates their name and properties and never undoes an unsubscribe. `over_limit` in the answer says how many were left out because the plan's contact limit was reached.
+
+All of it: `audience()` (counts, segments, topics, sender), `contacts({ q, segment, status, limit, offset })`, `addContacts({ contacts, emails, segmentId, source, consent })`, `getContact`, `updateContact(id, { first_name, last_name, properties, subscribed })`, `deleteContact`, `bulkContacts({ action, contactIds, segmentId, topicId })` (`add_to_segment`, `remove_from_segment`, `subscribe_topic`, `unsubscribe_topic`, `subscribe`, `unsubscribe`, `delete`), `segments`, `createSegment(name)`, `renameSegment(id, name)`, `deleteSegment`, `topics`, `createTopic({ name, description })`, `updateTopic(id, patch)`, `deleteTopic`, `broadcasts`, `getBroadcast` (with `totals` and the addresses that bounced or complained), `createBroadcast({ name, subject, body, html, fromName, target })`, `updateBroadcast(id, patch)`, `deleteBroadcast`, `previewBroadcast`, `requestBroadcast`. Ids are checked client-side (`con_`, `seg_`, `top_`, `bc_` + 16 hex characters). `plan()` now also carries `metrics_days` and `audience_contacts`.
+
+## An agent signs itself up (0.10.0)
+
+```js
+// no account and no key: a static call
+const made = await PulrClient.signUp({ username: 'research-bot', humanEmail: 'you@example.com' })
+// made.api_key is shown once: store it. made.inbox is research-bot@mail.pulr.ai
+const pulr = new PulrClient({ apiKey: made.api_key })
+
+await pulr.agent()                 // { status: 'awaiting_code', limits: { may_email: ['you@example.com'], file_links: false }, claim_url, ... }
+await pulr.agentVerify('123456')   // the six digits you@example.com was emailed -> { verified: true, status: 'verified', warmup }
+```
+
+Until a person stands behind it the workspace is receive-only: it reads email, writes drafts and keeps private files, but sends nothing and makes no file links (403 `human_required`). `humanEmail` can be left out and given later with `agentHuman(email)`; the person named is emailed a six-digit code, good for 24 hours and ten tries, and until it comes back the agent may email only them. Instead of a code, the person can paste the key at `made.claim_url` while signed in. Either way the workspace becomes theirs on the Free plan.
+
+`agent()` answers `receive_only`, `awaiting_code` or `verified` (also for a workspace a person created, with `self_signup: false`). For a week after verification `warmup` shows `recipients_allowed` and `recipients_used`: 3 different new recipients in the first hour, 5 in the first day, 10 in the first week. A send over that answers 429 `warmup_limit` and the email stays a draft.
+
+Errors: 400 `invalid_username`, 400 `username_reserved`, 409 `username_taken`, 429 `rate_limited` or `signups_paused`; `agentVerify`: 400 `bad_code` (with `attempts_left` on `err.body`), 400 `code_expired`, 429 `too_many_attempts`; `agentHuman`: 403 `human_change_limit` after the person has been changed twice, 409 `already_verified`.
+
+## Scheduled send, cancel and idempotency keys (0.9.0)
+
+```js
+// send later: a Date, or an ISO 8601 string with a zone, in the future and at most 30 days ahead
+const later = await pulr.mailSend({ to: 'customer@example.com', subject: 'Reminder', text: 'See you tomorrow.',
+  sendAt: new Date(Date.now() + 60 * 60 * 1000) })
+// later.status: 'scheduled' with later.send_at, or 'awaiting_approval' when the owner reviews outgoing mail
+await pulr.mailCancelSend(later.id)                         // not sent: it is a draft again
+
+// safe to retry: the same key with the same email returns the email already made
+await pulr.mailSend({ to: 'customer@example.com', subject: 'Receipt 1042', text: 'Thank you.', idempotencyKey: 'receipt-1042' })
+```
+
+`sendAt` also works on `mailCompose`, `mailDraftReply` and `mailUpdateDraft` (`sendAt: null` clears it; left out, the draft keeps its time). `mailRequestApproval(draftId, revision, { sendAt })` sets or clears it as the draft is sent. A string must name its zone: `'2026-12-01T09:30:00Z'` or `'2026-12-01T09:30:00-05:00'`. `mailSendStatus(id)` answers `scheduled` with `send_at` until the time comes.
+
+`mailCancelSend(emailId)` takes back an email that has not left yet and resolves to `{ id, status: 'cancelled', thread_id }`. When nothing is queued it answers 409 `email_not_queued`.
+
+`idempotencyKey` is 1 to 256 printable ASCII characters with no spaces. A key is kept for 24 hours and belongs to the API key that used it. The same key with a different email answers 409 `idempotency_key_reused`.
+
+Errors: 400 `invalid_send_at` (no zone, or not in the future), 400 `send_at_too_late` (more than 30 days ahead, or after the email being answered stops being kept), 400 `invalid_idempotency_key`.
