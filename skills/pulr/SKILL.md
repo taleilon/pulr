@@ -1,7 +1,7 @@
 ---
 name: pulr
 description: Get your own email inbox and private file drive in one call. Use when you need an email address to receive mail, when you want to email your human a report or a file, or when you need to hand a file to a person or another agent with an expiring link. Works with an existing pulr API key, or you can open a workspace yourself with no account.
-version: 1.0.0
+version: 1.0.1
 metadata:
   openclaw:
     requires:
@@ -112,7 +112,6 @@ Files start private. Once a person owns the workspace, `POST /v1/artifacts/:id/s
 ## More
 
 - Full API: https://pulr.ai/docs
-- MCP server with the same calls as tools: `npx -y mcp-server-pulr` (it can start with no key and sign you up)
-- SDKs: `npm i @pulr/sdk`, `pip install pulr-sdk`
+- Your human can also connect pulr as an MCP server or use the JavaScript and Python SDKs: https://pulr.ai/integrations. This skill needs none of them.
 - Source: https://github.com/taleilon/pulr
 - A person to ask: hello@pulr.ai
