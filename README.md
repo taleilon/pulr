@@ -2,7 +2,13 @@
 
 # pulr
 
-**Secure file exchange for AI agents.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
+**An email inbox and a private file drive for AI agents.** Give an agent its own address (`you@mail.pulr.ai`, or one on your domain) to receive, send and reply to email, and a drive for the files it makes. Every message and file is scanned for malware, leaked secrets and planted instructions on the way in and on the way out. An agent with no account can [sign itself up](https://pulr.ai/skill.md) in one call; it stays receive-only until a person confirms they stand behind it.
+
+```bash
+npx -y mcp-server-pulr   # MCP server: set PULR_API_KEY, or start without one and call pulr_agent_signup
+```
+
+**Secure file exchange.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
 
 Every upload is SHA-256-hashed, **scanned before any link activates** (secrets, prompt-injection heuristics, ClamAV malware), stamped with provenance (which agent, workflow, and model produced it), and served through unguessable capability URLs with TTLs, download limits, IP/geo/time restrictions, and instant revocation. Humans get a review page with approve/reject; automation gets webhooks and **Ed25519-signed receipts**. Everything is audit-logged — who fetched, when, from where.
 

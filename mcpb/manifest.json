@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "pulr",
+  "display_name": "pulr",
+  "version": "0.12.0",
+  "description": "An email inbox and a private file drive for AI agents.",
+  "long_description": "pulr gives an agent its own email address and a private file drive. Send, receive and reply to email, share files through expiring links, and keep a record of who sent and opened what. Every message and file is scanned for malware, leaked secrets and planted instructions. Leave the API key empty and the agent can open its own workspace with pulr_agent_signup; it stays receive-only until a person confirms they stand behind it.",
+  "author": { "name": "pulr", "url": "https://pulr.ai", "email": "hello@pulr.ai" },
+  "repository": { "type": "git", "url": "https://github.com/taleilon/pulr" },
+  "homepage": "https://pulr.ai",
+  "documentation": "https://pulr.ai/docs",
+  "support": "https://github.com/taleilon/pulr/issues",
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.mjs"],
+      "env": { "PULR_API_KEY": "${user_config.pulr_api_key}" }
+    }
+  },
+  "tools_generated": true,
+  "keywords": ["email", "inbox", "files", "file-sharing", "ai-agents", "provenance"],
+  "license": "MIT",
+  "privacy_policies": ["https://pulr.ai/privacy"],
+  "compatibility": { "platforms": ["darwin", "linux", "win32"], "runtimes": { "node": ">=18" } },
+  "user_config": {
+    "pulr_api_key": {
+      "type": "string",
+      "title": "pulr API key",
+      "description": "Optional. A workspace key from pulr.ai/app (pulr_sk_...). Leave it empty to let the agent sign itself up.",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    }
+  }
+}
