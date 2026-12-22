@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.taleilon/pulr",
+  "title": "pulr",
+  "description": "Email inbox and private file drive for AI agents. Agents can sign themselves up, no key needed.",
+  "repository": {
+    "url": "https://github.com/taleilon/pulr",
+    "source": "github"
+  },
+  "websiteUrl": "https://pulr.ai",
+  "version": "0.12.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "mcp-server-pulr",
+      "version": "0.12.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PULR_API_KEY",
+          "description": "Your pulr API key (pulr_sk_...). Leave it out to let the agent sign itself up.",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "PULR_KEY_FILE",
+          "description": "Where a signed-up agent's key is saved and read from. Default: ~/.pulr/api-key",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

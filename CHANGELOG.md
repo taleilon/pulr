@@ -1,6 +1,11 @@
 # Changelog — mcp-server-pulr
 
-## 0.11.0 (2026-12-14, current)
+## 0.12.0 (2026-12-21, current)
+- `pulr_agent_signup` takes an optional `source`: a few words on where the agent found pulr. When it is left out, `mcp-server-pulr` is sent. Nothing else about the call changed.
+- `package.json` carries `mcpName` (`io.github.taleilon/pulr`), the name of this server in the official MCP registry.
+- 57 tools.
+
+## 0.11.0 (2026-12-14)
 - **An agent can sign itself up.** Started with no key, the server now offers one working tool, **`pulr_agent_signup`** (`username`, optional `human_email`): it opens a workspace and an inbox (`POST /v1/agent/sign-up`), saves the new API key to a file (`~/.pulr/api-key`, mode 0600, or the path in `PULR_KEY_FILE`) and uses it from then on. The key is not shown to the agent unless the file cannot be written. On its next start the server reads the key from that file when `PULR_API_KEY` is not set. The tool is refused when the server already has a key.
 - **`pulr_agent_status`** (`GET /v1/agent`): `receive_only`, `awaiting_code` or `verified`, the inbox, what the workspace may do now (`limits.may_email`, `limits.file_links`), `claim_url` while nobody owns it, and `warmup` in the first week after verification.
 - **`pulr_agent_human`** (`human_email`) names the person the agent works for; they are emailed a six-digit code. **`pulr_agent_verify`** (`otp_code`) finishes with that code, and the workspace becomes theirs.

@@ -633,6 +633,7 @@ const TOOLS = [
       properties: {
         username: { type: 'string', description: '3 to 40 characters: lowercase letters, digits and single hyphens, starting and ending with a letter or digit' },
         human_email: { type: 'string', description: 'Optional. The email address of the person you work for (their own address, not a pulr inbox). They are emailed a six-digit code to confirm they stand behind you.' },
+        source: { type: 'string', description: 'Optional. A few words on where you found pulr (a directory, a search, a person). Sent to pulr with the sign-up; "mcp-server-pulr" is sent when you leave it out.' },
       },
       required: ['username'],
     },
@@ -1086,11 +1087,12 @@ async function callTool(name, args = {}) {
     if (KEY) throw new Error(`this server already has a pulr API key (${KEY_FROM_ENV ? 'PULR_API_KEY' : KEY_FILE}): sign-up is for an agent that has none. Use pulr_whoami to see the workspace it belongs to, and pulr_agent_status to see where it stands.`)
     if (typeof args.username !== 'string' || !args.username.trim()) throw new Error('username is required')
     if (args.human_email !== undefined && typeof args.human_email !== 'string') throw new Error('human_email must be an email address')
+    if (args.source !== undefined && typeof args.source !== 'string') throw new Error('source must be text')
     // Make sure the key has somewhere to go before a workspace is made: it is shown once and cannot be recovered.
     if (fs.existsSync(KEY_FILE)) throw new Error(`a key file already exists at ${KEY_FILE} but holds no usable key: move it away or set PULR_KEY_FILE to another path, then try again`)
     try { fs.mkdirSync(path.dirname(KEY_FILE), { recursive: true, mode: 0o700 }); fs.accessSync(path.dirname(KEY_FILE), fs.constants.W_OK) }
     catch (err) { throw new Error(`cannot save the new key to ${KEY_FILE} (${err.message}): set PULR_KEY_FILE to a path this server can write, then try again`) }
-    const d = await api('POST', '/v1/agent/sign-up', { username: args.username.trim(), ...(args.human_email && args.human_email.trim() ? { human_email: args.human_email.trim() } : {}) }, undefined, true)
+    const d = await api('POST', '/v1/agent/sign-up', { username: args.username.trim(), ...(args.human_email && args.human_email.trim() ? { human_email: args.human_email.trim() } : {}), source: (args.source || '').trim() || 'mcp-server-pulr' }, undefined, true)
     const { api_key: secret, next, ...rest } = d
     if (typeof secret !== 'string' || !secret) throw new Error('pulr answered the sign-up without a key: ' + JSON.stringify(rest).slice(0, 200))
     let saved = true
