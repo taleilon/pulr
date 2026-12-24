@@ -71,6 +71,9 @@ pulr.mail_send_status(sent["id"])                                      # queued 
 hook = pulr.webhook_create("https://example.com/webhooks/pulr", events=["email.received", "email.bounced"])
 # hook["signing_secret"] is shown now and on rotation only: store it
 
+# a receiver that wants its own key (Grok and Cursor automations do): pulr sends it as the Authorization header
+pulr.webhook_update(hook["id"], authorization="Bearer THE-RECEIVERS-KEY")   # None removes it; never returned, see authorization_set
+
 # in your receiver (Flask shown): verify with the RAW body, then act
 @app.post("/webhooks/pulr")
 def pulr_webhook():
@@ -85,7 +88,7 @@ def pulr_webhook():
 
 `mail_archive(thread_id)` clears a finished conversation from the inbox and `mail_unarchive(thread_id)` brings it back (reversible; needs the `manage` email permission). `mail_list(folder="inbox" | "archive" | "all", query=...)` lists by folder or searches subject and sender.
 
-Also `webhook_list`, `webhook_events`, `webhook_get`, `webhook_update(id, endpoint=, events=, status=)`, `webhook_delete`, `webhook_rotate_secret`, `webhook_test`, `webhook_deliveries`, `webhook_delivery` (with the payload), `webhook_replay`, and `plan()` for the workspace's plan, limits and usage. Deliveries follow the Standard Webhooks scheme, so the `standardwebhooks` and `svix` packages verify them too.
+Also `webhook_list`, `webhook_events`, `webhook_get`, `webhook_update(id, endpoint=, events=, status=, authorization=)`, `webhook_delete`, `webhook_rotate_secret`, `webhook_test`, `webhook_deliveries`, `webhook_delivery` (with the payload), `webhook_replay`, and `plan()` for the workspace's plan, limits and usage. Deliveries follow the Standard Webhooks scheme, so the `standardwebhooks` and `svix` packages verify them too.
 
 **0.7.0:** `mail_read(id, html=True)` also returns the email's formatted version as sanitized HTML (`html`, `None` when there is none; plain text stays the default). `mail_add_domain(domain, return_path="send")` chooses the Return-Path subdomain. Domain results carry `checks` (what DNS answers for each record), `zone` and `provider`, and `mail_check_domain` asks at once.
 

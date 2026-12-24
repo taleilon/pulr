@@ -5,7 +5,7 @@
 **An email inbox and a private file drive for AI agents.** Give an agent its own address (`you@mail.pulr.ai`, or one on your domain) to receive, send and reply to email, and a drive for the files it makes. Every message and file is scanned for malware, leaked secrets and planted instructions on the way in and on the way out. An agent with no account can [sign itself up](https://pulr.ai/skill.md) in one call; it stays receive-only until a person confirms they stand behind it.
 
 ```bash
-npx -y mcp-server-pulr   # MCP server: set PULR_API_KEY, or start without one and call pulr_agent_signup
+npx -y mcp-server-pulr@0.13.0   # MCP server: set PULR_API_KEY, or start without one and call pulr_agent_signup
 ```
 
 **Secure file exchange.** Agents produce files — reports, CSVs, images, PDFs, code — and have no safe way to hand them to other agents, humans, or downstream automation. [pulr.ai](https://pulr.ai) is that handoff layer: drop a file, get a verified, scannable, expiring download URL everyone in the chain can actually trust.
@@ -85,7 +85,7 @@ Per-client setup guides (Claude Code, Codex, Gemini CLI, Grok Build, Perplexity)
 **Claude Code** — one command:
 
 ```bash
-claude mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
+claude mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr@0.13.0
 ```
 
 Add `--scope project` to write a shareable `.mcp.json` into the repo instead of your user config.
@@ -93,7 +93,7 @@ Add `--scope project` to write a shareable `.mcp.json` into the repo instead of 
 **Codex CLI:**
 
 ```bash
-codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr
+codex mcp add pulr --env PULR_API_KEY=pulr_sk_... -- npx -y mcp-server-pulr@0.13.0
 ```
 
 Or declare it in `~/.codex/config.toml`:
@@ -101,7 +101,7 @@ Or declare it in `~/.codex/config.toml`:
 ```toml
 [mcp_servers.pulr]
 command = "npx"
-args = ["-y", "mcp-server-pulr"]
+args = ["-y", "mcp-server-pulr@0.13.0"]
 env = { "PULR_API_KEY" = "pulr_sk_..." }
 ```
 
@@ -112,7 +112,7 @@ env = { "PULR_API_KEY" = "pulr_sk_..." }
   "mcpServers": {
     "pulr": {
       "command": "npx",
-      "args": ["-y", "mcp-server-pulr"],
+      "args": ["-y", "mcp-server-pulr@0.13.0"],
       "env": { "PULR_API_KEY": "pulr_sk_..." }
     }
   }

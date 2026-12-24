@@ -1,6 +1,10 @@
 # Changelog — mcp-server-pulr
 
-## 0.12.0 (2026-12-21, current)
+## 0.13.0 (2026-12-23, current)
+- `pulr_webhook_manage` takes `authorization` on `create` and `update`: the whole Authorization header value a receiver asks for, such as `Bearer abc123`. Some receivers (Grok and Cursor automations among them) answer 401 to a call without their own key; pulr now sends that value with every delivery, next to the signature. On `update`, `null` removes it and leaving it out keeps it; changing the endpoint URL removes it. It is stored encrypted and never returned: answers carry `authorization_set`. A pulr API key is refused there.
+- 57 tools.
+
+## 0.12.0 (2026-12-21)
 - `pulr_agent_signup` takes an optional `source`: a few words on where the agent found pulr. When it is left out, `mcp-server-pulr` is sent. Nothing else about the call changed.
 - `package.json` carries `mcpName` (`io.github.taleilon/pulr`), the name of this server in the official MCP registry.
 - 57 tools.

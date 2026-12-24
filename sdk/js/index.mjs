@@ -639,11 +639,15 @@ export class PulrClient {
   // ---- webhooks: endpoints, the events each one gets, the delivery log
   webhookEvents() { return this.#req('GET', '/v1/webhooks/events') }
   webhookList() { return this.#req('GET', '/v1/webhooks') }
-  /** Register an HTTPS endpoint. Leave `events` out for every event. The answer carries `signing_secret`, shown only now and on rotation. */
-  webhookCreate(endpoint, { events } = {}) { return this.#req('POST', '/v1/webhooks', { endpoint, events }) }
+  /**
+   * Register an HTTPS endpoint. Leave `events` out for every event. The answer carries `signing_secret`, shown only now and on rotation.
+   * `authorization`: the whole Authorization header value a receiver asks for (e.g. "Bearer abc123"), sent with every delivery
+   * next to the signature. It is stored encrypted and never returned: answers say `authorization_set`.
+   */
+  webhookCreate(endpoint, { events, authorization } = {}) { return this.#req('POST', '/v1/webhooks', { endpoint, events, authorization }) }
   webhookGet(webhookId) { return this.#req('GET', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId')) }
-  /** Change the URL, the events, or the status ("enabled" | "disabled"). */
-  webhookUpdate(webhookId, { endpoint, events, status } = {}) { return this.#req('PATCH', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId'), { endpoint, events, status }) }
+  /** Change the URL, the events, the status ("enabled" | "disabled"), or the receiver's `authorization` (a string sets it, `null` removes it, left out keeps it; a new URL removes it). */
+  webhookUpdate(webhookId, { endpoint, events, status, authorization } = {}) { return this.#req('PATCH', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId'), { endpoint, events, status, authorization }) }
   webhookDelete(webhookId) { return this.#req('DELETE', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId')) }
   webhookRotateSecret(webhookId) { return this.#req('POST', '/v1/webhooks/' + seg('webhook', webhookId, 'webhookId') + '/rotate-secret', {}) }
   /** Sends a `webhook.test` event to the endpoint. */

@@ -68,6 +68,9 @@ await pulr.mailSendStatus(sent.id)                                          // q
 const hook = await pulr.webhookCreate('https://example.com/webhooks/pulr', { events: ['email.received', 'email.bounced'] })
 // hook.signing_secret is shown now and on rotation only: store it
 
+// a receiver that wants its own key (Grok and Cursor automations do): pulr sends it as the Authorization header
+await pulr.webhookUpdate(hook.id, { authorization: 'Bearer THE-RECEIVERS-KEY' })   // null removes it; never returned, see authorization_set
+
 // in your receiver: verify with the RAW body, then act
 app.post('/webhooks/pulr', express.raw({ type: 'application/json' }), (req, res) => {
   let event
@@ -79,7 +82,7 @@ app.post('/webhooks/pulr', express.raw({ type: 'application/json' }), (req, res)
 
 `mailArchive(threadId)` clears a finished conversation from the inbox and `mailUnarchive(threadId)` brings it back (reversible; needs the `manage` email permission). `mailList({ folder: 'inbox' | 'archive' | 'all', query })` lists by folder or searches subject and sender.
 
-Also `webhookList`, `webhookEvents`, `webhookGet`, `webhookUpdate(id, { endpoint, events, status })`, `webhookDelete`, `webhookRotateSecret`, `webhookTest`, `webhookDeliveries`, `webhookDelivery` (with the payload), `webhookReplay`, and `plan()` for the workspace's plan, limits and usage. Deliveries follow the Standard Webhooks scheme, so the `standardwebhooks` and `svix` packages verify them too.
+Also `webhookList`, `webhookEvents`, `webhookGet`, `webhookUpdate(id, { endpoint, events, status, authorization })`, `webhookDelete`, `webhookRotateSecret`, `webhookTest`, `webhookDeliveries`, `webhookDelivery` (with the payload), `webhookReplay`, and `plan()` for the workspace's plan, limits and usage. Deliveries follow the Standard Webhooks scheme, so the `standardwebhooks` and `svix` packages verify them too.
 
 **0.7.0:** `mailRead(id, { html: true })` also returns the email's formatted version as sanitized HTML (`html`, `null` when there is none; plain text stays the default). `mailAddDomain(domain, { returnPath: 'send' })` chooses the Return-Path subdomain. Domain results carry `checks` (what DNS answers for each record), `zone` and `provider`, and `mailCheckDomain` asks at once.
 

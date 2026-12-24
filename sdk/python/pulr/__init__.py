@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode, urlsplit
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 __all__ = ["PulrClient", "PulrError", "verify_receipt", "verify_webhook", "DEFAULT_BASE_URL"]
 
 DEFAULT_BASE_URL = "https://pulr.ai"
@@ -725,17 +725,25 @@ class PulrClient:
     def webhook_list(self):
         return self._req("GET", "/v1/webhooks")
 
-    def webhook_create(self, endpoint, events=None):
+    def webhook_create(self, endpoint, events=None, authorization=None):
         """Register an HTTPS endpoint. Leave events out for every event. The answer carries signing_secret,
-        shown only now and on rotation."""
-        return self._req("POST", "/v1/webhooks", self._drop_none({"endpoint": endpoint, "events": events}))
+        shown only now and on rotation.
+
+        authorization: the whole Authorization header value a receiver asks for (e.g. "Bearer abc123"),
+        sent with every delivery next to the signature. It is stored encrypted and never returned:
+        answers say authorization_set."""
+        return self._req("POST", "/v1/webhooks", self._drop_none({"endpoint": endpoint, "events": events, "authorization": authorization}))
 
     def webhook_get(self, webhook_id):
         return self._req("GET", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"))
 
-    def webhook_update(self, webhook_id, endpoint=None, events=None, status=None):
-        """Change the URL, the events, or the status ("enabled" or "disabled")."""
-        return self._req("PATCH", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"), self._drop_none({"endpoint": endpoint, "events": events, "status": status}))
+    def webhook_update(self, webhook_id, endpoint=None, events=None, status=None, authorization=_UNSET):
+        """Change the URL, the events, the status ("enabled" or "disabled"), or the receiver's authorization
+        (a str sets it, None removes it, left out keeps it; a new URL removes it)."""
+        body = self._drop_none({"endpoint": endpoint, "events": events, "status": status})
+        if authorization is not self._UNSET:
+            body["authorization"] = authorization
+        return self._req("PATCH", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"), body)
 
     def webhook_delete(self, webhook_id):
         return self._req("DELETE", "/v1/webhooks/" + _seg("webhook", webhook_id, "webhook_id"))

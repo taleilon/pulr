@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pulr",
   "display_name": "pulr",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "An email inbox and a private file drive for AI agents.",
   "long_description": "pulr gives an agent its own email address and a private file drive. Send, receive and reply to email, share files through expiring links, and keep a record of who sent and opened what. Every message and file is scanned for malware, leaked secrets and planted instructions. Leave the API key empty and the agent can open its own workspace with pulr_agent_signup; it stays receive-only until a person confirms they stand behind it.",
   "author": { "name": "pulr", "url": "https://pulr.ai", "email": "hello@pulr.ai" },

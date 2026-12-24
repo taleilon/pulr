@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-pulr",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "mcpName": "io.github.taleilon/pulr",
   "description": "MCP server for pulr.ai: an email inbox and a private file drive for AI agents. Send, receive and reply to email, share files through expiring links, with scanning, provenance and audit. An agent can sign itself up, with no key.",
   "type": "module",

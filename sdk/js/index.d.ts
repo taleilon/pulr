@@ -538,7 +538,7 @@ export interface EmailOutbox { id: string; draft_id: string; revision: number; s
 
 /** `status` is 'scheduled' (with `send_at`) when a send time was given and the email needs no approval. */
 export interface EmailSent { id: string; status: 'queued' | 'scheduled' | 'awaiting_approval'; thread_id: string; to: string[]; cc: string[]; subject: string; send_at?: string; outbox_id?: string; review_url?: string }
-export interface WebhookEndpoint { id: string; endpoint: string; events: string[]; status: 'enabled' | 'disabled'; created_at: string; updated_at: string; last_delivery: { at: string; status: string } | null; disabled_reason?: string; signing_secret?: string }
+export interface WebhookEndpoint { id: string; endpoint: string; events: string[]; status: 'enabled' | 'disabled'; created_at: string; updated_at: string; last_delivery: { at: string; status: string } | null; /** whether the endpoint carries a receiver's Authorization value; the value itself is never returned */ authorization_set: boolean; disabled_reason?: string; signing_secret?: string }
 export interface WebhookDelivery { id: string; endpoint_id: string; type: string; status: 'pending' | 'delivered' | 'failed' | 'cancelled'; attempts: number; response_status: number | null; last_error: string | null; created_at: string; delivered_at: string | null; next_attempt_at: string | null; replay_of?: string; payload?: WebhookEvent | null }
 export interface WebhookEvent { type: string; created_at: string; data: Record<string, unknown> }
 export interface PlanInfo { id: string; name: string; price_usd_month: number | null; emails_per_month: number | null; emails_per_day: number | null; link_downloads_per_day_bytes: number; domains: number; webhook_endpoints: number; drive_bytes: number | null; /** how many days back metrics() can look */ metrics_days: number; /** how many contacts the Audience can hold */ audience_contacts: number; retention_days: number; features: string[] }
@@ -554,9 +554,11 @@ export declare class PulrClient {
   plan(): Promise<{ plan: PlanInfo; status: string | null; current_period_end: string | null; cancel_at_period_end: boolean; usage: { drive_used_bytes: number; drive_bytes: number | null; emails_today: number; emails_this_month: number; domains: number }; plans: PlanInfo[]; checkout: { mode: 'off' | 'test' | 'live'; open: boolean } }>
   webhookEvents(): Promise<{ data: Array<{ type: string; description: string }> }>
   webhookList(): Promise<{ data: WebhookEndpoint[]; legacy_webhook_url: string | null; limit: number; used: number }>
-  webhookCreate(endpoint: string, options?: { events?: string[] }): Promise<WebhookEndpoint & { signing_secret: string }>
+  /** `authorization`: the whole Authorization header value the receiver asks for, e.g. "Bearer abc123". Sent with every delivery, stored encrypted, never returned. */
+  webhookCreate(endpoint: string, options?: { events?: string[]; authorization?: string }): Promise<WebhookEndpoint & { signing_secret: string }>
   webhookGet(webhookId: string): Promise<WebhookEndpoint>
-  webhookUpdate(webhookId: string, input: { endpoint?: string; events?: string[]; status?: 'enabled' | 'disabled' }): Promise<WebhookEndpoint>
+  /** `authorization`: a string sets it, `null` removes it, left out keeps it. Changing `endpoint` removes it. */
+  webhookUpdate(webhookId: string, input: { endpoint?: string; events?: string[]; status?: 'enabled' | 'disabled'; authorization?: string | null }): Promise<WebhookEndpoint>
   webhookDelete(webhookId: string): Promise<{ id: string; deleted: true }>
   webhookRotateSecret(webhookId: string): Promise<WebhookEndpoint & { signing_secret: string }>
   webhookTest(webhookId: string): Promise<{ id: string }>
