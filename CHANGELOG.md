@@ -1,6 +1,15 @@
 # Changelog — mcp-server-pulr
 
-## 0.13.0 (2026-12-23, current)
+## 0.13.1 (2026-12-31, current)
+- Tool descriptions say how many workspaces an account may hold: 3 on Free, 10 on Pro, 50 on Growth, a number agreed on Enterprise (the highest plan among the account's workspaces counts). No tool changed its input here.
+- `pulr_workspaces` describes the `limit` and `limit_plan` it now returns beside the list. `pulr_workspace_create` describes `403 workspace_limit` (with `workspaces`, `limit`, `plan` and what makes room), and tells the agent never to delete a workspace to make room unless asked.
+- `pulr_agent_verify` describes `403 workspace_limit`: the code was right but the human's account is full; the code stays good, so the agent calls again once there is room.
+- `pulr_mail_enable` says a workspace has one inbox (`mailbox_exists` on a second call).
+- `pulr_metrics` and `pulr_mail_status` describe open and click tracking, which a workspace owner can now switch on. `event` on `pulr_metrics` also takes `opened` and `clicked`.
+- `pulr_mail_send` and `pulr_broadcast_request` describe the rules for bulk email: broadcasts leave only from the workspace's own domain, and an inbox on a pulr.ai address can start conversations with 10 different people in 24 hours (`custom_domain_required`).
+- 57 tools.
+
+## 0.13.0 (2026-12-23)
 - `pulr_webhook_manage` takes `authorization` on `create` and `update`: the whole Authorization header value a receiver asks for, such as `Bearer abc123`. Some receivers (Grok and Cursor automations among them) answer 401 to a call without their own key; pulr now sends that value with every delivery, next to the signature. On `update`, `null` removes it and leaving it out keeps it; changing the endpoint URL removes it. It is stored encrypted and never returned: answers carry `authorization_set`. A pulr API key is refused there.
 - 57 tools.
 

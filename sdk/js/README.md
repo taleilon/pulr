@@ -108,6 +108,20 @@ await pulr.rotateAddress()                     // old address dies instantly
 
 No capability URL is ever created; both sides' receipts carry a `handoff` block.
 
+## Workspaces per account (0.11.1)
+
+An account holds as many workspaces as the highest plan among them allows: 3 on Free, 10 on Pro, 50 on Growth, and a number agreed on Enterprise. One workspace on Pro lets the account hold 10.
+
+```js
+// needs an account-scoped key
+const { workspaces, limit, limit_plan } = await pulr.workspaces()   // limit: 3, 10, 50, or null for no cap
+if (limit == null || workspaces.length < limit) await pulr.createWorkspace('client-acme')
+```
+
+At the limit `createWorkspace` throws a `PulrError` 403 `workspace_limit`: `err.body` has `workspaces`, `limit`, `plan` and a `message` saying what makes room (a higher plan on one workspace, or deleting one that is no longer used). `agentVerify` answers the same when the human's account is full; the code stays good, so call it again once there is room. Here `limit` is the account's number of workspaces, not a page size.
+
+`plan()` shows the same count as `usage.workspaces` and `usage.workspaces_limit` (with `usage.workspaces_plan`, the plan that sets it), and each plan's number as `plans[].workspaces_per_account`. Each workspace has one inbox (`inboxes_per_workspace: 1`): a second `mailEnable` answers 409 `mailbox_exists`. Moving down a plan never deletes a workspace: new ones wait until there is room.
+
 ## Pulr Drive folders (0.8.0)
 
 A workspace can keep its files in named folders: one level, up to 200, names unique in the workspace (case does not matter).
@@ -158,11 +172,11 @@ if (m.email.reputation.over.length) { /* a bounce or complaint rate is past the 
 
 `share()` answers with `approval` (`'pending'`, `'approved'`, `'rejected'`, or `null` when the file is not held). A file that was already approved or rejected keeps its decision.
 
-`metrics()` also takes `{ from, to }` as dates like `'2026-11-29'` instead of `period` (a single day is counted by the hour), `domain` for one sending domain, and `event` for one count (`sent`, `delivered`, `delayed`, `bounced`, `complained`, `rejected`, `failed`, `received`). How far back a workspace can look comes from its plan (`history_days`); a longer period is cut to that and `period.clamped` says so. `email.reputation` gives the bounce and complaint rates of the last 7 days whatever period you asked for. The `files` part counts uploads, link downloads, API requests and bytes out per UTC day. Opens and clicks are not tracked.
+`metrics()` also takes `{ from, to }` as dates like `'2026-11-29'` instead of `period` (a single day is counted by the hour), `domain` for one sending domain, and `event` for one count (`sent`, `delivered`, `delayed`, `bounced`, `complained`, `rejected`, `failed`, `received`, `opened`, `clicked`). How far back a workspace can look comes from its plan (`history_days`); a longer period is cut to that and `period.clamped` says so. `email.reputation` gives the bounce and complaint rates of the last 7 days whatever period you asked for. The `files` part counts uploads, link downloads, API requests and bytes out per UTC day. Opens and clicks are counted only where the workspace owner switched tracking on: `rates` then also has `open` and `click`, in percent of the emails that were tracked. Opens are an estimate.
 
 ## Audience: contacts, segments, topics and broadcasts (0.9.0)
 
-A workspace's saved contacts, the segments they are grouped in, the topics they can opt out of one by one, and broadcasts: one email written once and sent to many of them.
+A workspace's saved contacts, the segments they are grouped in, the topics they can opt out of one by one, and broadcasts: one email written once and sent to many of them. For single emails: from a pulr.ai address an inbox can start conversations with 10 different people in any 24 hours; over that the answer is 429 `custom_domain_required` and the email stays a draft.
 
 ```js
 const { segment } = await pulr.createSegment('Customers')
@@ -182,7 +196,7 @@ const preview = await pulr.previewBroadcast(broadcast.broadcast_id)   // what on
 const asked = await pulr.requestBroadcast(broadcast.broadcast_id)     // asked.status: 'awaiting_approval'
 ```
 
-**An API key cannot send a broadcast.** `requestBroadcast()` puts it in `awaiting_approval`; the workspace owner sends it from the dashboard (now, or at a time), after confirming the list asked to hear from them. `requestBroadcast(id, { scheduledAt })` passes on the time you ask for. A broadcast that is not ready (no inbox, no postal address in the footer, no subject, no message, or nobody to receive it) answers 409 `broadcast_not_ready`; `problems` on the draft and on the preview lists what is missing beforehand. Test sends, cancelling and the footer's postal address are for the owner, in the dashboard.
+**An API key cannot send a broadcast.** `requestBroadcast()` puts it in `awaiting_approval`; the workspace owner sends it from the dashboard (now, or at a time), after confirming the list asked to hear from them. `requestBroadcast(id, { scheduledAt })` passes on the time you ask for. Broadcasts leave only from an address on the workspace's own domain, never a pulr.ai one. A broadcast that is not ready (no inbox, no address on an own domain, no postal address in the footer, no subject, no message, or nobody to receive it) answers 409 `broadcast_not_ready`; `problems` on the draft and on the preview lists what is missing beforehand. Test sends, cancelling and the footer's postal address are for the owner, in the dashboard.
 
 **Where a list came from.** A list brought in from elsewhere (`source: 'import'`, or more than 25 contacts in one call) needs `consent`: a sentence saying where the addresses came from and how they agreed to hear from you. Without it the call answers 400 `consent_required`. Adding someone who is already on the list updates their name and properties and never undoes an unsubscribe. `over_limit` in the answer says how many were left out because the plan's contact limit was reached.
 
@@ -204,7 +218,7 @@ Until a person stands behind it the workspace is receive-only: it reads email, w
 
 `agent()` answers `receive_only`, `awaiting_code` or `verified` (also for a workspace a person created, with `self_signup: false`). For a week after verification `warmup` shows `recipients_allowed` and `recipients_used`: 3 different new recipients in the first hour, 5 in the first day, 10 in the first week. A send over that answers 429 `warmup_limit` and the email stays a draft.
 
-Errors: 400 `invalid_username`, 400 `username_reserved`, 409 `username_taken`, 429 `rate_limited` or `signups_paused`; `agentVerify`: 400 `bad_code` (with `attempts_left` on `err.body`), 400 `code_expired`, 429 `too_many_attempts`; `agentHuman`: 403 `human_change_limit` after the person has been changed twice, 409 `already_verified`.
+Errors: 400 `invalid_username`, 400 `username_reserved`, 409 `username_taken`, 429 `rate_limited` or `signups_paused`; `agentVerify`: 400 `bad_code` (with `attempts_left` on `err.body`), 400 `code_expired`, 429 `too_many_attempts`, 403 `workspace_limit` (the human's account is full; the code stays good); `agentHuman`: 403 `human_change_limit` after the person has been changed twice, 409 `already_verified`.
 
 ## Scheduled send, cancel and idempotency keys (0.9.0)
 

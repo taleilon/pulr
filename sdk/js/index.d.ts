@@ -379,7 +379,7 @@ export interface Usage {
 }
 
 export type MetricsPeriod = '24h' | '7d' | '15d' | '30d' | '90d'
-export type MetricsEvent = 'sent' | 'delivered' | 'delayed' | 'bounced' | 'complained' | 'rejected' | 'failed' | 'received'
+export type MetricsEvent = 'sent' | 'delivered' | 'delayed' | 'bounced' | 'complained' | 'rejected' | 'failed' | 'received' | 'opened' | 'clicked'
 export interface MetricsOptions {
   /** default '7d'; '24h' is counted by the hour, the others by UTC day */
   period?: MetricsPeriod
@@ -407,8 +407,8 @@ export interface Metrics {
     /** the sending domains seen in the period */
     domains: string[]
     totals: EmailCounts
-    /** percent of emails sent; null when nothing was sent */
-    rates: { deliverability: number | null; bounce: number | null; complaint: number | null }
+    /** percent of emails sent; null when nothing was sent. `open` and `click` are percent of the emails that were tracked, null when none were */
+    rates: { deliverability: number | null; bounce: number | null; complaint: number | null; open?: number | null; click?: number | null }
     /** one point per hour or day (`t`); with an `event` filter each point holds only that count */
     series: Array<{ t: string; bounce_rate?: number | null; complaint_rate?: number | null; [key: string]: string | number | null | undefined }>
     /** the bounce and complaint rates (percent) past which the email provider reviews a sender */
@@ -541,7 +541,7 @@ export interface EmailSent { id: string; status: 'queued' | 'scheduled' | 'await
 export interface WebhookEndpoint { id: string; endpoint: string; events: string[]; status: 'enabled' | 'disabled'; created_at: string; updated_at: string; last_delivery: { at: string; status: string } | null; /** whether the endpoint carries a receiver's Authorization value; the value itself is never returned */ authorization_set: boolean; disabled_reason?: string; signing_secret?: string }
 export interface WebhookDelivery { id: string; endpoint_id: string; type: string; status: 'pending' | 'delivered' | 'failed' | 'cancelled'; attempts: number; response_status: number | null; last_error: string | null; created_at: string; delivered_at: string | null; next_attempt_at: string | null; replay_of?: string; payload?: WebhookEvent | null }
 export interface WebhookEvent { type: string; created_at: string; data: Record<string, unknown> }
-export interface PlanInfo { id: string; name: string; price_usd_month: number | null; emails_per_month: number | null; emails_per_day: number | null; link_downloads_per_day_bytes: number; domains: number; webhook_endpoints: number; drive_bytes: number | null; /** how many days back metrics() can look */ metrics_days: number; /** how many contacts the Audience can hold */ audience_contacts: number; retention_days: number; features: string[] }
+export interface PlanInfo { id: string; name: string; price_usd_month: number | null; emails_per_month: number | null; emails_per_day: number | null; link_downloads_per_day_bytes: number; domains: number; webhook_endpoints: number; drive_bytes: number | null; /** how many days back metrics() can look */ metrics_days: number; /** how many contacts the Audience can hold */ audience_contacts: number; /** workspaces one account may hold on this plan; null on Enterprise (agreed) */ workspaces_per_account: number | null; inboxes_per_workspace: number; retention_days: number; features: string[] }
 /** Verify a webhook pulr sent and return its event. `payload` must be the raw request body. Throws if the signature or timestamp is wrong. */
 export declare function verifyWebhook(secret: string, headers: Record<string, string | string[] | undefined> | { get(name: string): string | null }, payload: string | Uint8Array, options?: { toleranceSeconds?: number; now?: number }): WebhookEvent
 
@@ -551,7 +551,7 @@ export declare class PulrClient {
   /** Take back an email that has not left yet; it becomes a draft again. 409 `email_not_queued` when nothing is queued. */
   mailCancelSend(emailId: string): Promise<{ id: string; status: 'cancelled'; thread_id: string }>
   mailSendStatus(emailId: string): Promise<{ id: string; status: string; thread_id: string; to: string[]; cc: string[]; subject: string; created_at: string; updated_at: string; send_at?: string; reason?: string }>
-  plan(): Promise<{ plan: PlanInfo; status: string | null; current_period_end: string | null; cancel_at_period_end: boolean; usage: { drive_used_bytes: number; drive_bytes: number | null; emails_today: number; emails_this_month: number; domains: number }; plans: PlanInfo[]; checkout: { mode: 'off' | 'test' | 'live'; open: boolean } }>
+  plan(): Promise<{ plan: PlanInfo; status: string | null; current_period_end: string | null; cancel_at_period_end: boolean; usage: { drive_used_bytes: number; drive_bytes: number | null; emails_today: number; emails_this_month: number; domains: number; /** workspaces the account holds */ workspaces: number; /** how many it may hold; null for no cap */ workspaces_limit: number | null; /** name of the plan that sets that number */ workspaces_plan: string }; plans: PlanInfo[]; checkout: { mode: 'off' | 'test' | 'live'; open: boolean } }>
   webhookEvents(): Promise<{ data: Array<{ type: string; description: string }> }>
   webhookList(): Promise<{ data: WebhookEndpoint[]; legacy_webhook_url: string | null; limit: number; used: number }>
   /** `authorization`: the whole Authorization header value the receiver asks for, e.g. "Bearer abc123". Sent with every delivery, stored encrypted, never returned. */
@@ -633,7 +633,9 @@ export declare class PulrClient {
   /** File one of this workspace's files in a folder; null takes it out of its folder. */
   move(artifactId: string, folderId: string | null): Promise<Artifact>
 
-  workspaces(): Promise<{ workspaces: WorkspaceSummary[] }>
+  /** `limit`: how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, null for no cap); `limit_plan`: the plan that sets it. */
+  workspaces(): Promise<{ workspaces: WorkspaceSummary[]; limit: number | null; limit_plan: string }>
+  /** 403 `workspace_limit` when the account already holds as many workspaces as its highest plan allows. */
   createWorkspace(name: string, opts?: { keyName?: string; agentId?: string }): Promise<{ workspace_id: string; name: string; api_key: string; address?: string }>
   updateWorkspace(workspaceId: string, changes: UpdateWorkspaceChanges): Promise<WorkspaceSettings>
   deleteWorkspace(workspaceId: string, confirm: string): Promise<{ deleted: boolean; [key: string]: unknown }>

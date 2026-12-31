@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode, urlsplit
 
-__version__ = "0.11.0"
+__version__ = "0.11.1"
 __all__ = ["PulrClient", "PulrError", "verify_receipt", "verify_webhook", "DEFAULT_BASE_URL"]
 
 DEFAULT_BASE_URL = "https://pulr.ai"
@@ -575,11 +575,13 @@ class PulrClient:
     # ---- workspaces (account-scoped key required) ----
 
     def workspaces(self):
-        """Every workspace on this account, with address, file count and inbox depth. Returns {workspaces: [...]}."""
+        """Every workspace on this account, with address, file count and inbox depth. Returns {workspaces: [...], limit,
+        limit_plan}: limit is how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, None for no cap)."""
         return self._req("GET", "/v1/account/workspaces")
 
     def create_workspace(self, name, *, key_name=None, agent_id=None):
-        """Create a workspace. Returns its id, receiving address and owner key (shown once)."""
+        """Create a workspace. Returns its id, receiving address and owner key (shown once).
+        PulrError 403 workspace_limit when the account already holds as many as its highest plan allows."""
         return self._req("POST", "/v1/account/workspaces", {"name": name, "key_name": key_name, "agent_id": agent_id})
 
     def update_workspace(self, workspace_id, *, name=None, rotate_address=None, address_paused=None,
@@ -714,7 +716,7 @@ class PulrClient:
     # -- plan --
 
     def plan(self):
-        """The workspace's plan, its limits and what has been used."""
+        """The workspace's plan, its limits and what has been used (usage.workspaces of usage.workspaces_limit on the account)."""
         return self._req("GET", "/v1/billing")
 
     # -- webhooks: endpoints, the events each one gets, the delivery log --
@@ -823,7 +825,8 @@ class PulrClient:
 
     def agent_verify(self, otp_code):
         """Finish sign-up with the code the human was emailed. The workspace becomes theirs and the
-        receive-only limits end."""
+        receive-only limits end. PulrError 403 workspace_limit when their account is full: the code stays
+        good, so call again once there is room."""
         return self._req("POST", "/v1/agent/verify", {"otp_code": str(otp_code)})
 
     def usage(self):
@@ -837,7 +840,7 @@ class PulrClient:
         period is "24h" (by the hour), "7d" (the default), "15d", "30d" or "90d" (by UTC day); or give
         date_from and date_to as dates like "2026-11-29" (sent as from and to). domain narrows to one sending
         domain and event to one count (sent, delivered, delayed, bounced, complained, rejected, failed,
-        received). A period longer than the plan keeps is cut to history_days, and period["clamped"] says so.
+        received, opened, clicked). A period longer than the plan keeps is cut to history_days, and period["clamped"] says so.
         email["reputation"] holds the bounce and complaint rates of the last 7 days and lists in "over" the
         ones past the review line."""
         q = self._drop_none({"period": period, "from": date_from, "to": date_to, "domain": domain, "event": event})

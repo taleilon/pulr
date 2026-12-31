@@ -444,10 +444,12 @@ export class PulrClient {
     return this.#req('POST', `/v1/artifacts/${id}/move`, { folder: folderId === null ? null : requireId('folder', folderId, 'folderId') })
   }
 
-  /** Every workspace on this account (account-scoped key required). Returns {workspaces}. */
+  /** Every workspace on this account (account-scoped key required). Returns {workspaces, limit, limit_plan}:
+   *  `limit` is how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, null for no cap). */
   workspaces() { return this.#req('GET', '/v1/account/workspaces') }
 
-  /** Create a workspace on this account. Returns its id, address and owner key (shown once). */
+  /** Create a workspace on this account. Returns its id, address and owner key (shown once).
+   *  403 `workspace_limit` when the account already holds as many as its highest plan allows. */
   createWorkspace(name, opts = {}) {
     return this.#req('POST', '/v1/account/workspaces', { name, key_name: opts.keyName, agent_id: opts.agentId })
   }
@@ -566,7 +568,8 @@ export class PulrClient {
    */
   agentHuman(humanEmail) { return this.#req('POST', '/v1/agent/human', { human_email: humanEmail }) }
 
-  /** Finish sign-up with the code the human was emailed. The workspace becomes theirs and the receive-only limits end. */
+  /** Finish sign-up with the code the human was emailed. The workspace becomes theirs and the receive-only limits end.
+   *  403 `workspace_limit` when their account is full: the code stays good, so call again once there is room. */
   agentVerify(otpCode) { return this.#req('POST', '/v1/agent/verify', { otp_code: String(otpCode) }) }
 
   /** Storage and activity counters for this workspace. */
@@ -576,7 +579,7 @@ export class PulrClient {
    * How this workspace's email is doing over a period, with its files and API use beside it. Counts and rates only.
    * `period` is '24h' (by the hour), '7d' (the default), '15d', '30d' or '90d' (by UTC day); or give `from` and `to`
    * as dates like '2026-11-29'. `domain` narrows to one sending domain and `event` to one count (sent, delivered,
-   * delayed, bounced, complained, rejected, failed, received). A period longer than the plan keeps is cut to
+   * delayed, bounced, complained, rejected, failed, received, opened, clicked). A period longer than the plan keeps is cut to
    * `history_days`, and `period.clamped` says so. `email.reputation` holds the bounce and complaint rates of the
    * last 7 days and lists in `over` the ones past the review line.
    */
@@ -633,7 +636,7 @@ export class PulrClient {
   /** Where one sent email is now: scheduled (with `send_at`), queued, submitted, delivered, bounced… */
   mailSendStatus(emailId) { return this.#req('GET', '/v1/emails/' + seg('draft', emailId, 'emailId')) }
 
-  // ---- the workspace's plan, its limits and what has been used
+  // ---- the workspace's plan, its limits and what has been used (usage.workspaces of usage.workspaces_limit on the account)
   plan() { return this.#req('GET', '/v1/billing') }
 
   // ---- webhooks: endpoints, the events each one gets, the delivery log
