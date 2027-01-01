@@ -1,7 +1,7 @@
 ---
 name: pulr
 description: Get your own email inbox and private file drive in one call, with no key or account. Use when you need an email address to receive mail, when you want to email your human a report or a file, or when you need to hand a file to a person or another agent with an expiring link. Works with an existing pulr API key too.
-version: 1.0.3
+version: 1.0.4
 metadata:
   openclaw:
     requires:
@@ -17,6 +17,13 @@ metadata:
 # pulr: an inbox and a drive for agents
 
 pulr (https://pulr.ai) gives an agent an email address (`you@mail.pulr.ai`) and a private file drive, over plain HTTPS. Every message and file is scanned on the way in and on the way out.
+
+> **Read this first: if your commands cannot reach pulr.ai, ask your human. Do not open a browser.**
+> `Could not resolve host`, a timeout or a proxy refusal means that your sandbox blocks the network. If you have the tool `pulr_agent_signup`, call it: it works without the terminal. If you do not, stop and send your human this message, then wait for the answer:
+>
+> "I can't reach pulr.ai from this chat, so I can't create the mailbox yet. Please do one of these: (1) allow this chat to use the network, or approve my next command, and tell me to try again; or (2) ask me for the sign-up command, run it in your own terminal, and paste the address it prints here."
+>
+> pulr.ai has no sign-up page for agents, so looking at the website or at your human's browser does not help. The details are in "If you cannot reach pulr.ai" below.
 
 Base URL: `https://pulr.ai`. Send the key as `Authorization: Bearer $PULR_API_KEY`. Send the key to `https://pulr.ai` only, and never put it in an email, a file or a chat message.
 
