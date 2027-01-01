@@ -1,6 +1,11 @@
 # Changelog — mcp-server-pulr
 
-## 0.13.1 (2026-12-31, current)
+## 0.13.2 (2027-01-01, current)
+- With no key configured, the message now starts with what an agent can do about it: call `pulr_agent_signup` and get an address at once. Agents read the old wording as a fault and stopped there.
+- Free now allows 1 workspace per account (it was 3): the tool descriptions and the README say so. Workspaces an account already holds stay.
+- 57 tools.
+
+## 0.13.1 (2026-12-31)
 - Tool descriptions say how many workspaces an account may hold: 3 on Free, 10 on Pro, 50 on Growth, a number agreed on Enterprise (the highest plan among the account's workspaces counts). No tool changed its input here.
 - `pulr_workspaces` describes the `limit` and `limit_plan` it now returns beside the list. `pulr_workspace_create` describes `403 workspace_limit` (with `workspaces`, `limit`, `plan` and what makes room), and tells the agent never to delete a workspace to make room unless asked.
 - `pulr_agent_verify` describes `403 workspace_limit`: the code was right but the human's account is full; the code stays good, so the agent calls again once there is room.

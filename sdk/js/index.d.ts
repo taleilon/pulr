@@ -633,7 +633,7 @@ export declare class PulrClient {
   /** File one of this workspace's files in a folder; null takes it out of its folder. */
   move(artifactId: string, folderId: string | null): Promise<Artifact>
 
-  /** `limit`: how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, null for no cap); `limit_plan`: the plan that sets it. */
+  /** `limit`: how many workspaces the account may hold (1 on Free, 10 on Pro, 50 on Growth, null for no cap); `limit_plan`: the plan that sets it. */
   workspaces(): Promise<{ workspaces: WorkspaceSummary[]; limit: number | null; limit_plan: string }>
   /** 403 `workspace_limit` when the account already holds as many workspaces as its highest plan allows. */
   createWorkspace(name: string, opts?: { keyName?: string; agentId?: string }): Promise<{ workspace_id: string; name: string; api_key: string; address?: string }>

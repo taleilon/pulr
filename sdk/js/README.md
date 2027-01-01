@@ -110,7 +110,7 @@ No capability URL is ever created; both sides' receipts carry a `handoff` block.
 
 ## Workspaces per account (0.11.1)
 
-An account holds as many workspaces as the highest plan among them allows: 3 on Free, 10 on Pro, 50 on Growth, and a number agreed on Enterprise. One workspace on Pro lets the account hold 10.
+An account holds as many workspaces as the highest plan among them allows: 1 on Free, 10 on Pro, 50 on Growth, and a number agreed on Enterprise. One workspace on Pro lets the account hold 10.
 
 ```js
 // needs an account-scoped key
@@ -118,7 +118,7 @@ const { workspaces, limit, limit_plan } = await pulr.workspaces()   // limit: 3,
 if (limit == null || workspaces.length < limit) await pulr.createWorkspace('client-acme')
 ```
 
-At the limit `createWorkspace` throws a `PulrError` 403 `workspace_limit`: `err.body` has `workspaces`, `limit`, `plan` and a `message` saying what makes room (a higher plan on one workspace, or deleting one that is no longer used). `agentVerify` answers the same when the human's account is full; the code stays good, so call it again once there is room. Here `limit` is the account's number of workspaces, not a page size.
+At the limit `createWorkspace` throws a `PulrError` 403 `workspace_limit`: `err.body` has `workspaces`, `limit`, `plan` and a `message` saying what makes room (a higher plan on one workspace, or, on a paid plan, deleting one that is no longer used). `agentVerify` answers the same when the human's account is full; the code stays good, so call it again once there is room. Here `limit` is the account's number of workspaces, not a page size.
 
 `plan()` shows the same count as `usage.workspaces` and `usage.workspaces_limit` (with `usage.workspaces_plan`, the plan that sets it), and each plan's number as `plans[].workspaces_per_account`. Each workspace has one inbox (`inboxes_per_workspace: 1`): a second `mailEnable` answers 409 `mailbox_exists`. Moving down a plan never deletes a workspace: new ones wait until there is room.
 

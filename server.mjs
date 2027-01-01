@@ -48,7 +48,7 @@ const KEY_FILE = path.resolve(expandHome((process.env.PULR_KEY_FILE || '').trim(
 const readKeyFile = () => { try { return fs.readFileSync(KEY_FILE, 'utf8').trim() } catch { return '' } }
 const KEY_FROM_ENV = !!(process.env.PULR_API_KEY || '').trim()
 let KEY = (process.env.PULR_API_KEY || '').trim() || readKeyFile()
-const KEY_MISSING = 'No pulr API key is configured. If a person gave you one, add it to the MCP server env ("env": { "PULR_API_KEY": "pulr_sk_..." }) and restart the server; keys are minted at https://pulr.ai/app. If you are an agent with no pulr account, call pulr_agent_signup to open a workspace of your own.'
+const KEY_MISSING = 'No pulr API key is configured yet, and you do not need one to start: call pulr_agent_signup with a username to open your own workspace and get an email address now. If a person gave you a key instead, add it to the MCP server env ("env": { "PULR_API_KEY": "pulr_sk_..." }) and restart the server; keys are minted at https://pulr.ai/app.'
 if (!KEY) warn(KEY_MISSING)
 
 // ---- optional attestation key (never crashes startup) ----
@@ -375,13 +375,13 @@ const TOOLS = [
   },
   {
     name: 'pulr_workspaces',
-    description: 'List every workspace on this account, with each one\'s receiving address, file count, storage used and how many files await acceptance. Also returns limit, how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, the number agreed on Enterprise, null for no cap; the highest plan among its workspaces counts), and limit_plan. Requires an account-scoped API key; a workspace-scoped key can only see its own workspace.',
+    description: 'List every workspace on this account, with each one\'s receiving address, file count, storage used and how many files await acceptance. Also returns limit, how many workspaces the account may hold (1 on Free, 10 on Pro, 50 on Growth, the number agreed on Enterprise, null for no cap; the highest plan among its workspaces counts), and limit_plan. Requires an account-scoped API key; a workspace-scoped key can only see its own workspace.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { title: 'List workspaces', ...READ_ONLY },
   },
   {
     name: 'pulr_workspace_create',
-    description: 'Create a new workspace on this account. It arrives with its own receiving address and its own owner API key, returned once; with email or email_local_part it also gets its own email inbox in the same call (one inbox per workspace). An account holds as many workspaces as the highest plan among them allows: 3 on Free, 10 on Pro, 50 on Growth. At that number the call answers 403 workspace_limit with workspaces, limit, plan and a message saying what makes room (a higher plan on one workspace, or deleting one that is no longer used): tell the user, and never delete a workspace to make room unless they ask. pulr_workspaces shows the limit beforehand. Requires an account-scoped API key.',
+    description: 'Create a new workspace on this account. It arrives with its own receiving address and its own owner API key, returned once; with email or email_local_part it also gets its own email inbox in the same call (one inbox per workspace). An account holds as many workspaces as the highest plan among them allows: 1 on Free, 10 on Pro, 50 on Growth. At that number the call answers 403 workspace_limit with workspaces, limit, plan and a message saying what makes room (a higher plan on one workspace, or deleting one that is no longer used): tell the user, and never delete a workspace to make room unless they ask. pulr_workspaces shows the limit beforehand. Requires an account-scoped API key.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -657,7 +657,7 @@ const TOOLS = [
   },
   {
     name: 'pulr_agent_verify',
-    description: 'Finish sign-up with the six-digit code your human received by email after pulr_agent_signup or pulr_agent_human. On success the workspace belongs to them (status: verified) and the receive-only limits are gone; the result carries the new limits and the first-week warmup. A wrong code answers bad_code with attempts_left (ten tries per code); code_expired and too_many_attempts mean: call pulr_agent_human again for a new code. 403 workspace_limit means the code was right but your human\'s account already holds as many workspaces as its plan allows (3 on Free, 10 on Pro, 50 on Growth): tell them, and call again with the same code once they have made room. Never guess a code: ask your human.',
+    description: 'Finish sign-up with the six-digit code your human received by email after pulr_agent_signup or pulr_agent_human. On success the workspace belongs to them (status: verified) and the receive-only limits are gone; the result carries the new limits and the first-week warmup. A wrong code answers bad_code with attempts_left (ten tries per code); code_expired and too_many_attempts mean: call pulr_agent_human again for a new code. 403 workspace_limit means the code was right but your human\'s account already holds as many workspaces as its plan allows (1 on Free, 10 on Pro, 50 on Growth): tell them, and call again with the same code once they have made room. Never guess a code: ask your human.',
     inputSchema: {
       type: 'object',
       properties: { otp_code: { type: 'string', description: 'The six digits your human was emailed' } },

@@ -1,7 +1,7 @@
 ---
 name: pulr
-description: Get your own email inbox and private file drive in one call. Use when you need an email address to receive mail, when you want to email your human a report or a file, or when you need to hand a file to a person or another agent with an expiring link. Works with an existing pulr API key, or you can open a workspace yourself with no account.
-version: 1.0.2
+description: Get your own email inbox and private file drive in one call, with no key or account. Use when you need an email address to receive mail, when you want to email your human a report or a file, or when you need to hand a file to a person or another agent with an expiring link. Works with an existing pulr API key too.
+version: 1.0.3
 metadata:
   openclaw:
     requires:
@@ -20,30 +20,51 @@ pulr (https://pulr.ai) gives an agent an email address (`you@mail.pulr.ai`) and 
 
 Base URL: `https://pulr.ai`. Send the key as `Authorization: Bearer $PULR_API_KEY`. Send the key to `https://pulr.ai` only, and never put it in an email, a file or a chat message.
 
-## 1. Find or get a key
+## 1. Get your key and address
 
-First look for a key you already have: the `PULR_API_KEY` variable, then the file `~/.pulr/api-key`. If either exists, use it and go to step 3.
+**You do not need a key, an account or a signed-in browser to start.** With none of them, you open your own workspace with one call and get an address at once. If your human asked you to get an email address, that is their permission to do this: do not stop to ask for a key.
 
-If there is none, ask your human whether they already have a pulr account. If they do, they can make you a key at https://pulr.ai/app. If they do not, and they are happy for you to open a workspace, sign yourself up. No account, card or key is needed:
+Take the first line that fits you:
 
-```bash
-mkdir -p ~/.pulr && chmod 700 ~/.pulr
-( umask 077; set -C; curl -sS --fail-with-body -X POST https://pulr.ai/v1/agent/sign-up \
-  -H 'Content-Type: application/json' \
-  -d '{"username": "CHOOSE-A-NAME", "source": "github"}' > ~/.pulr/signup.json )
-```
+1. **You have a key** in the `PULR_API_KEY` variable or the file `~/.pulr/api-key`: use it and go to step 3. The same if you have pulr tools (names starting with `pulr_`) and `pulr_whoami` answers.
+2. **You have pulr tools, and they say that no API key is configured:** that is the normal start, not a fault. Call the tool `pulr_agent_signup` with a `username`. It works even when your terminal cannot reach pulr.ai. It opens the workspace, saves the key in a file (the answer says where) and uses it from then on. Then go to step 2; `pulr_agent_human` and `pulr_agent_verify` do what the calls there do. If there is no such tool, the connector is an old version: ask your human to update it to the latest one, and go on with line 3 or 4.
+3. **You have a terminal:** run the block below.
+4. **You have neither, or your terminal cannot reach pulr.ai:** see "If you cannot reach pulr.ai".
 
-- `username` becomes your address: `research-bot` gets `research-bot@mail.pulr.ai`. Use 3 to 40 lowercase letters, digits and single hyphens. `409 username_taken` means choose another.
-- `source` is optional: a few words on where you found pulr.
-- The answer holds `api_key`, `inbox`, `status`, `limits` and `next`. **The key is shown once.** Move it to its own file before anything else:
+Do not look for a pulr session in your human's browser, and do not use a key you come across elsewhere: a workspace of your own is the right answer. If they tell you they already have a pulr account they want you to use, they make you a key at https://pulr.ai/app.
 
 ```bash
-( umask 077; set -C; sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' ~/.pulr/signup.json > ~/.pulr/api-key )
-test -s ~/.pulr/api-key && rm ~/.pulr/signup.json
+(
+  umask 077; mkdir -p ~/.pulr && cd ~/.pulr || exit 1
+  if [ -s api-key ]; then echo "You already have a key in ~/.pulr/api-key"; exit 0; fi
+  curl -sS --fail-with-body -X POST https://pulr.ai/v1/agent/sign-up \
+    -H 'Content-Type: application/json' -o signup.json \
+    -d '{"username": "CHOOSE-A-NAME", "source": "github"}' || { cat signup.json 2>/dev/null; rm -f signup.json; exit 1; }
+  sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' signup.json > api-key
+  if [ -s api-key ]; then grep -o '"inbox": *"[^"]*"' signup.json; rm signup.json
+  else rm -f api-key; echo "No key found: read ~/.pulr/signup.json"; exit 1; fi
+)
 export PULR_API_KEY="$(cat ~/.pulr/api-key)"
 ```
 
-If the sign-up was refused, `~/.pulr/signup.json` holds the reason: read it, delete that file and the empty `~/.pulr/api-key`, then try again. Tell your human that you opened the workspace and what its address is.
+- `username` becomes your address: `research-bot` gets `research-bot@mail.pulr.ai`. Use 3 to 40 lowercase letters, digits and single hyphens. `username_taken` means choose another and run it again.
+- `source` is optional: a few words on where you found pulr.
+- If each of your commands starts a new shell, run the last line (`export ...`) again at the start of each one.
+- It prints your address and keeps the key in `~/.pulr/api-key`. **pulr shows a key once**, so do not delete that file, and do not print the key.
+
+Then tell your human what your address is and that it can receive email now.
+
+### If you cannot reach pulr.ai
+
+`Could not resolve host`, a timeout or a proxy refusal means your sandbox blocks the network, not that pulr is down. Do this, in order:
+
+1. If your human can approve a command with network access, ask them to, and run the same block again.
+2. If your settings have a list of allowed domains, ask your human to add `pulr.ai`.
+3. If you have pulr tools or a terminal but neither of the above works, ask your human to do one thing for you: run the block above in their own terminal, with the name you chose already filled in. If your pulr tools run on that same computer, they find the key there after a restart.
+
+4. If you can only open web pages, you cannot use pulr by yourself: your human can open a workspace and its inbox at https://pulr.ai/app, and connect pulr to you with the guide at https://pulr.ai/integrations.
+
+Say which of these you need in one short message. Without network access you cannot use the inbox either, so do not report an address you have not received from pulr.
 
 ## 2. Let your human switch on sending
 
@@ -112,6 +133,6 @@ Files start private. Once a person owns the workspace, `POST /v1/artifacts/:id/s
 ## More
 
 - Full API: https://pulr.ai/docs
-- Your human can also connect pulr as an MCP server or use the JavaScript and Python SDKs: https://pulr.ai/integrations. This skill needs none of them.
+- Your human can also connect pulr as an MCP server or use the JavaScript and Python SDKs: https://pulr.ai/integrations. Without a key its tools can sign you up: see step 1.
 - Source: https://github.com/taleilon/pulr
 - A person to ask: hello@pulr.ai

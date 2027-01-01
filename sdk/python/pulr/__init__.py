@@ -576,7 +576,7 @@ class PulrClient:
 
     def workspaces(self):
         """Every workspace on this account, with address, file count and inbox depth. Returns {workspaces: [...], limit,
-        limit_plan}: limit is how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, None for no cap)."""
+        limit_plan}: limit is how many workspaces the account may hold (1 on Free, 10 on Pro, 50 on Growth, None for no cap)."""
         return self._req("GET", "/v1/account/workspaces")
 
     def create_workspace(self, name, *, key_name=None, agent_id=None):

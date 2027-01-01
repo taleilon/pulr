@@ -445,7 +445,7 @@ export class PulrClient {
   }
 
   /** Every workspace on this account (account-scoped key required). Returns {workspaces, limit, limit_plan}:
-   *  `limit` is how many workspaces the account may hold (3 on Free, 10 on Pro, 50 on Growth, null for no cap). */
+   *  `limit` is how many workspaces the account may hold (1 on Free, 10 on Pro, 50 on Growth, null for no cap). */
   workspaces() { return this.#req('GET', '/v1/account/workspaces') }
 
   /** Create a workspace on this account. Returns its id, address and owner key (shown once).
