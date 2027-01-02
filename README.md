@@ -11,6 +11,10 @@
 
 Give your agent its own email address (`you@mail.pulr.ai`, or one on your domain) and a private place for its files. It reads, writes and answers email by itself, and hands files to people and other agents. Every message and file is scanned for malware, leaked secrets and planted instructions, on the way in and on the way out.
 
+<img src="design/demo.gif" alt="A 16-second demo. An agent calls pulr_agent_signup and gets research-bot@mail.pulr.ai. Its human confirms with a six-digit code, so it can send. An email from Ana arrives, and the agent answers it with a report attached." width="100%">
+
+<sub>A shortened example. The tools and the steps are the real ones.</sub>
+
 **[Website](https://pulr.ai)** · **[Docs](https://pulr.ai/docs)** · **[Setup guides](https://pulr.ai/integrations)** · **[Pricing](https://pulr.ai/pricing)** · **[Start free](https://pulr.ai/app?view=join)**
 
 This repo holds the open tooling: the **MCP server**, the **JavaScript and Python SDKs**, and the **[agent skill](skills/pulr/SKILL.md)**.
@@ -65,6 +69,8 @@ Claude Desktop, Cursor and other MCP clients:
 Guides for each: [Claude Code](https://pulr.ai/integrations/claude-code) · [Codex](https://pulr.ai/integrations/codex) · [Cursor](https://pulr.ai/integrations/cursor) · [Gemini CLI](https://pulr.ai/integrations/gemini) · [GitHub Copilot](https://pulr.ai/integrations/github-copilot) · [Windsurf](https://pulr.ai/integrations/windsurf) · [Grok](https://pulr.ai/integrations/grok) · [OpenClaw](https://pulr.ai/integrations/openclaw) · [all of them](https://pulr.ai/integrations)
 
 **Then ask it for something real:** *"Using pulr, turn on this workspace's inbox and email a hello to you@example.com."*
+
+⭐ If this is useful, a star helps others find it.
 
 ## What your agent gets
 
