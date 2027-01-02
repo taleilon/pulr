@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 authors = [{ name = "Tal Eilon" }]
-keywords = ["pulr", "ai-agents", "file-exchange", "artifacts", "capability-urls", "provenance", "langchain"]
+keywords = ["pulr", "ai-agents", "ai-agent", "agentic-ai", "agent-email", "email", "email-api", "inbox", "file-sharing", "file-exchange", "webhooks", "prompt-injection", "ai-security", "human-in-the-loop", "provenance", "capability-urls", "langchain", "langchain-tools", "sdk"]
 
 [project.optional-dependencies]
 verify = ["cryptography>=41"]

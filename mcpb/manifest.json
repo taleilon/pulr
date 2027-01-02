@@ -20,7 +20,7 @@
     }
   },
   "tools_generated": true,
-  "keywords": ["email", "inbox", "files", "file-sharing", "ai-agents", "provenance"],
+  "keywords": ["mcp", "email", "agent-email", "inbox", "files", "file-sharing", "ai-agents", "webhooks", "prompt-injection", "human-in-the-loop", "provenance"],
   "license": "MIT",
   "privacy_policies": ["https://pulr.ai/privacy"],
   "compatibility": { "platforms": ["darwin", "linux", "win32"], "runtimes": { "node": ">=18" } },
